@@ -1,0 +1,501 @@
+<?php
+declare(strict_types=1);
+
+final class SiteWorkflow {
+
+    public function __construct( private array $policy ) {}
+
+    private function run( array $args, string $error, int $seconds = 90, int $limit = 65536 ): string {
+
+        $log = tmpfile();
+        $git = $args[0] === 'git';
+        $stderr = $git ? tmpfile() : [ 'file', '/dev/null', 'w' ];
+        $process = proc_open( [ 'timeout', '-k', '5', (string) $seconds, ...$args ],
+            [ [ 'file', '/dev/null', 'r' ], $log, $stderr ], $pipes );
+        $code = $process ? proc_close( $process ) : -1;
+        if ( $code !== 0 ) {
+            if ( $git ) {
+                rewind( $stderr );
+                // Never send raw Git errors: remote URLs and paths can contain secrets.
+                $error .= self::gitHint( stream_get_contents( $stderr, 8192 ), $code );
+            }
+            throw new RuntimeException( $error . " (kodas $code)", $code );
+        }
+        rewind( $log );
+        $output = stream_get_contents( $log, $limit + 1 );
+        if ( strlen( $output ) > $limit ) {
+            throw new RuntimeException( $error . ' Viršytas išvesties dydis.' );
+        }
+        return $git && in_array( '-z', $args, true ) ? $output : rtrim( $output );
+    }
+
+    public static function gitHint( string $stderr, int $code ): string {
+
+        return match ( true ) {
+            $code === 124 => ' Viršytas laiko limitas.',
+            stripos( $stderr, 'publickey' ) !== false => ' SSH serveris atmetė raktą. Patikrinkite projekto serverio skaitymo raktą.',
+            stripos( $stderr, 'Host key verification failed' ) !== false => ' Nepavyko patvirtinti SSH serverio tapatybės. Patikrinkite known_hosts.',
+            stripos( $stderr, "couldn't find remote ref" ) !== false => ' Saugykloje nerasta nurodyta šaka.',
+            stripos( $stderr, 'repository not found' ) !== false => ' Saugykla nerasta arba paskyra neturi skaitymo teisės.',
+            stripos( $stderr, 'dubious ownership' ) !== false => ' Git nepasitiki katalogo savininku. Patikrinkite vykdytojo paskyrą.',
+            stripos( $stderr, 'permission denied' ) !== false => ' Prieiga uždrausta. Patikrinkite vykdytojo teises.',
+            stripos( $stderr, 'would be overwritten' ) !== false => ' Vietiniai failai būtų perrašyti. Pirmiausia juos išsaugokite.',
+            stripos( $stderr, 'could not resolve' ) !== false => ' Nepavyko nustatyti saugyklos serverio adreso.',
+            default => '',
+        };
+    }
+
+    private function git( string ...$args ): string {
+
+        return $this->run( [ 'git', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false', ...$args ],
+            "Nepavyko „git $args[0]“." );
+    }
+
+    private function svn( string ...$args ): string {
+
+        return $this->run( [ 'svn', '--non-interactive', '--no-auth-cache', ...$args ],
+            'SVN veiksmas nepavyko. Patikrinkite prieigą ir reviziją.' );
+    }
+
+    public static function steps( string $json, array $files, array $allow, string $workflow, ?string $package = null ): array {
+
+        $config = json_decode( $json );
+        if ( !$config instanceof stdClass || strlen( $json ) > 16384
+            || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache' ] ) ) {
+            throw new RuntimeException( 'Netinkamas agent-workflows.json. Galimi tik build, migrations ir cache.' );
+        }
+        $steps = [ 'checkout' ];
+        foreach ( [ 'composer' => [ 'composer.json', 'composer.lock' ], 'npm' => [ 'package.json', 'package-lock.json' ] ] as $step => [ $manifest, $lock ] ) {
+            if ( in_array( $manifest, $files, true ) || in_array( $lock, $files, true ) ) {
+                if ( array_diff( [ $manifest, $lock ], $files ) ) {
+                    throw new RuntimeException( "Reikia abiejų failų: $manifest ir $lock." );
+                }
+                $steps[] = $step;
+            }
+        }
+        if ( in_array( 'npm', $steps, true ) ) {
+            $manifest = json_decode( $package ?? '' );
+            if ( !$manifest instanceof stdClass ) {
+                throw new RuntimeException( 'Netinkamas package.json.' );
+            }
+            $script = $manifest->scripts->build ?? null;
+            $hasBuild = is_string( $script ) && trim( $script ) !== '';
+            if ( !property_exists( $config, 'build' ) ) {
+                $config->build = $hasBuild;
+            } elseif ( $config->build === true && !$hasBuild ) {
+                throw new RuntimeException( 'Įjungtas build, bet package.json nėra scripts.build.' );
+            }
+        }
+        if ( !property_exists( $config, 'migrations' ) ) {
+            $config->migrations = in_array( 'migrations', $allow, true );
+        }
+        foreach ( [ 'build', 'migrations', 'cache' ] as $step ) {
+            if ( property_exists( $config, $step ) && !is_bool( $config->$step ) ) {
+                throw new RuntimeException( "Laukas $step turi būti true arba false." );
+            }
+            if ( !empty( $config->$step ) && !( $workflow === 'update' && $step === 'migrations' ) ) {
+                $steps[] = $step;
+            }
+        }
+        if ( in_array( 'build', $steps, true ) && !in_array( 'npm', $steps, true ) ) {
+            throw new RuntimeException( 'Build reikia npm projekto.' );
+        }
+        $steps[] = 'report';
+        if ( $blocked = array_diff( $steps, $allow ) ) {
+            throw new RuntimeException( 'Serveris neleidžia veiksmų: ' . implode( ', ', $blocked ) );
+        }
+        return $steps;
+    }
+
+    private function inspectGit( array $task ): array {
+
+        $ref = 'refs/heads/' . $this->policy['branch'];
+        $rev = $task['revision'];
+        $base = $task['base'];
+        if ( $this->git( 'rev-parse', '--show-toplevel' ) !== getcwd() || $this->git( 'symbolic-ref', 'HEAD' ) !== $ref ) {
+            throw new RuntimeException( 'Netinkama serverio Git šaka arba katalogas.' );
+        }
+        $from = $this->git( 'rev-parse', 'HEAD' );
+        $this->git( 'fetch', '--no-tags', '--no-recurse-submodules', '--', $this->policy['source'] ?? $this->policy['repo'], $ref );
+        if ( $this->git( 'rev-parse', 'FETCH_HEAD' ) !== $rev ) {
+            throw new RuntimeException( 'Pasikeitė šakos revizija. Paruoškite planą iš naujo.' );
+        }
+        try {
+            $this->git( 'merge-base', '--is-ancestor', $from, $rev );
+        } catch ( RuntimeException $error ) {
+            if ( $error->getCode() !== 1 ) {
+                throw $error;
+            }
+            $pair = substr( $from, 0, 8 ) . ' → ' . substr( $rev, 0, 8 );
+            if ( $this->git( 'rev-parse', '--is-shallow-repository' ) === 'true' ) {
+                throw new RuntimeException( "Git ($pair): nepakanka istorijos patvirtinti fast-forward. Patikrinkite seklią serverio kopiją." );
+            }
+            $counts = $this->git( 'rev-list', '--left-right', '--count', "$from...$rev" );
+            [ $local, $remote ] = preg_split( '/\s+/', $counts );
+            $reason = $remote === '0' ? 'Serverio šaka priekyje' : 'Šakų istorija išsiskyrė';
+            throw new RuntimeException( "$reason ($pair). Tik serveryje: $local, tik saugykloje: $remote. Fast-forward negalimas. Išsaugokite vietinius pakeitimus ir suderinkite istoriją." );
+        }
+        if ( $rev !== $base ) {
+            $paths = explode( "\n", $this->git( 'diff', '--name-only', '--no-renames', $base, $rev, '--' ) );
+            if ( $this->git( 'rev-list', '--parents', '-1', $rev ) !== "$rev $base"
+                || array_diff( $paths, $task['locks'] ) || array_diff( $task['locks'], $paths ) ) {
+                throw new RuntimeException( 'Commit neatitinka patvirtintų lock failų.' );
+            }
+        }
+        $files = explode( "\n", $this->git( 'ls-tree', '--name-only', $rev, '--',
+            'agent-workflows.json', 'composer.json', 'composer.lock', 'package.json', 'package-lock.json' ) );
+        $json = in_array( 'agent-workflows.json', $files, true ) ? $this->git( 'show', "$rev:agent-workflows.json" ) : null;
+        return [ $from, $files, $json ];
+    }
+
+    private function checkLocalFiles( string $from, string $rev, array $steps, bool $allowRestore ): array {
+
+        $protected = [ 'agent-workflows.json' ];
+        $restore = [];
+        $outputs = [];
+        if ( in_array( 'composer', $steps, true ) ) {
+            array_push( $protected, 'composer.json', 'composer.lock' );
+            $outputs[] = 'vendor/';
+        }
+        if ( in_array( 'npm', $steps, true ) ) {
+            array_push( $protected, 'package.json', 'package-lock.json', 'npm-shrinkwrap.json', '.npmrc' );
+            $outputs[] = 'node_modules/';
+        }
+        if ( in_array( 'build', $steps, true ) ) {
+            array_push( $outputs, 'assets/vue/dist/', 'www/vue/dist/', 'dist/' );
+        }
+        if ( array_intersect( $steps, [ 'migrations', 'cache' ] ) ) {
+            $protected[] = 'yii';
+        }
+
+        // Keep both sides of renames and preserve whitespace in Git paths.
+        $incoming = explode( "\0", $this->git( 'diff', '--name-status', '-z', '--no-renames', $from, $rev, '--' ) );
+        $changed = $blocked = [];
+        for ( $i = 0; isset( $incoming[$i + 1] ); $i += 2 ) {
+            $changed[$incoming[$i + 1]] = $incoming[$i];
+        }
+        foreach ( $changed as $path => $change ) {
+            if ( $change === 'A' ) {
+                // Include ignored and untracked obstacles without scanning all untracked files.
+                $parts = explode( '/', (string) $path );
+                $prefix = '';
+                foreach ( $parts as $part ) {
+                    $prefix = $prefix === '' ? $part : "$prefix/$part";
+                    if ( ( $changed[$prefix] ?? null ) === 'D' ) {
+                        break;
+                    }
+                    if ( is_link( $prefix ) || ( file_exists( $prefix ) && !is_dir( $prefix ) ) ) {
+                        $blocked[$prefix] = true;
+                        break;
+                    }
+                    if ( $prefix === (string) $path && is_dir( $prefix )
+                        && $this->git( 'ls-files', '-z', '--others', '--', ':(literal)' . $prefix ) !== '' ) {
+                        $blocked[$prefix] = true;
+                    }
+                }
+            }
+        }
+        $status = $this->git( 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=no' );
+        foreach ( explode( "\0", $status ) as $entry ) {
+            if ( $entry === '' ) {
+                continue;
+            }
+            $path = substr( $entry, 3 );
+            $state = substr( $entry, 0, 2 );
+            $manager = [ 'composer.lock' => 'composer', 'package-lock.json' => 'npm' ][$path] ?? null;
+            if ( $allowRestore && $state === ' M' && in_array( $manager, $steps, true )
+                && !is_link( $path ) && is_file( $path ) && $this->git( 'diff', '--summary', '--', $path ) === '' ) {
+                $hash = hash_file( 'sha256', $path );
+                if ( $hash !== false ) {
+                    $restore[$path] = $hash;
+                    continue;
+                }
+            }
+            if ( isset( $changed[$path] ) || in_array( $path, $protected, true )
+                || str_contains( $state, 'U' ) || in_array( $state, [ 'AA', 'DD' ], true ) ) {
+                $blocked[$path] = true;
+            }
+            foreach ( $outputs as $prefix ) {
+                if ( str_starts_with( $path, $prefix ) ) {
+                    $blocked[$path] = true;
+                }
+            }
+        }
+        if ( $blocked ) {
+            $message = 'Diegimas sustabdytas. Trukdo vietiniai pakeitimai: ';
+            $names = implode( ', ', array_keys( $blocked ) );
+            $names = preg_replace( '/[\p{C}\p{Zl}\p{Zp}]/u', '?', $names ) ?? preg_replace( '/[^ -~]/', '?', $names );
+            if ( strlen( $message . $names ) > 240 ) {
+                $names = substr( $names, 0, 237 - strlen( $message ) );
+                while ( !preg_match( '//u', $names ) ) {
+                    $names = substr( $names, 0, -1 );
+                }
+                $names .= '…';
+            }
+            throw new RuntimeException( $message . $names );
+        }
+        return $restore;
+    }
+
+    private function restoreLocks( array $restore, string $from ): void {
+
+        $home = realpath( getenv( 'HOME' ) ?: '.' );
+        $root = getcwd();
+        $error = 'Nepavyko saugiai išsaugoti lock failų kopijų. Patikrinkite vykdytojo namų katalogą.';
+        if ( !$home || !$root || str_starts_with( $home . '/', $root . '/' ) ) {
+            throw new RuntimeException( $error );
+        }
+        $dir = $home;
+        foreach ( [ '.project-dashboard-locks', hash( 'sha256', $root ) ] as $part ) {
+            $dir .= '/' . $part;
+            if ( str_starts_with( $dir . '/', $root . '/' ) || is_link( $dir )
+                || ( !is_dir( $dir ) && !@mkdir( $dir, 0700 ) ) || ( fileperms( $dir ) & 0077 ) !== 0 ) {
+                throw new RuntimeException( $error );
+            }
+        }
+        $stamp = ( new DateTimeImmutable( 'now', new DateTimeZone( 'UTC' ) ) )->format( 'Ymd-His-u' );
+        foreach ( $restore as $file => $hash ) {
+            $backup = "$dir/$stamp-$from-$file";
+            $handle = @fopen( $backup, 'xb' );
+            if ( !$handle ) {
+                throw new RuntimeException( $error );
+            }
+            $source = null;
+            try {
+                $source = @fopen( $file, 'rb' );
+                if ( !$source || !chmod( $backup, 0600 ) || stream_copy_to_stream( $source, $handle ) === false || !fsync( $handle )
+                    || hash_file( 'sha256', $backup ) !== $hash ) {
+                    throw new RuntimeException( $error );
+                }
+            } catch ( Throwable $failure ) {
+                unlink( $backup );
+                throw $failure;
+            } finally {
+                fclose( $handle );
+                if ( is_resource( $source ) ) {
+                    fclose( $source );
+                }
+            }
+        }
+        clearstatcache();
+        foreach ( $restore as $file => $hash ) {
+            if ( is_link( $file ) || !is_file( $file ) || hash_file( 'sha256', $file ) !== $hash
+                || $this->git( 'status', '--porcelain=v1', '--', $file ) !== " M $file" ) {
+                throw new RuntimeException( 'Kuriant kopijas pasikeitė lock failai. Paruoškite planą iš naujo.' );
+            }
+        }
+        $this->git( 'restore', '--source=' . $from, '--worktree', '--', ...array_keys( $restore ) );
+        $entries = scandir( $dir, SCANDIR_SORT_DESCENDING ) ?: [];
+        foreach ( array_keys( $restore ) as $file ) {
+            $pattern = '/^\d{8}-\d{6}-\d{6}-[a-f0-9]{40}(?:[a-f0-9]{24})?-' . preg_quote( $file, '/' ) . '$/D';
+            $copies = preg_grep( $pattern, $entries );
+            foreach ( array_slice( $copies, 5 ) as $old ) {
+                if ( !is_link( "$dir/$old" ) && is_file( "$dir/$old" ) && $old !== "$stamp-$from-$file" ) {
+                    unlink( "$dir/$old" );
+                }
+            }
+        }
+    }
+
+    private function inspectSvn( array $task ): array {
+
+        $repo = $this->policy['repo'];
+        $rev = $task['revision'];
+        if ( $this->svn( 'info', '--show-item', 'url' ) !== $repo || $this->svn( 'status', '--quiet', '--ignore-externals' ) !== '' ) {
+            throw new RuntimeException( 'SVN katalogas neatitinka projekto arba turi vietinių pakeitimų.' );
+        }
+        $from = $this->run( [ 'svnversion', '.' ], 'Nepavyko nustatyti SVN revizijos.' );
+        if ( !ctype_digit( $from ) || (int) $from > (int) $rev || $this->svn( 'info', '--show-item', 'revision', '-r', 'HEAD', $repo ) !== $rev ) {
+            throw new RuntimeException( 'SVN revizija pasikeitė arba darbinė kopija mišri.' );
+        }
+        if ( $rev !== $task['base'] ) {
+            $diff = $this->svn( 'diff', '--summarize', '-r', $task['base'] . ':' . $rev, $repo );
+            $expected = array_map( static fn( $name ) => "$repo/$name", $task['locks'] );
+            $changed = array_map( static fn( $line ) => preg_replace( '/^M +/', '', $line ), explode( "\n", $diff ) );
+            if ( array_diff( $changed, $expected ) || array_diff( $expected, $changed ) ) {
+                throw new RuntimeException( 'SVN pakeitimai neatitinka plano.' );
+            }
+        }
+        $listing = $this->svn( 'list', '-r', $rev, $repo );
+        if ( strlen( $listing ) > 65000 ) {
+            throw new RuntimeException( 'Per didelis SVN failų sąrašas.' );
+        }
+        $files = explode( "\n", $listing );
+        $json = in_array( 'agent-workflows.json', $files, true ) ? $this->svn( 'cat', '-r', $rev, "$repo/agent-workflows.json" ) : null;
+        return [ $from, $files, $json ];
+    }
+
+    private function revisionFile( array $task, string $file, int $limit ): string {
+
+        $rev = $task['revision'];
+        $args = $task['vcs'] === 'git'
+            ? [ 'git', 'show', "$rev:$file" ]
+            : [ 'svn', '--non-interactive', '--no-auth-cache', 'cat', '-r', $rev, $this->policy['repo'] . '/' . $file ];
+        return $this->run( $args, "Nepavyko perskaityti $file.", 90, $limit );
+    }
+
+    private function checkComposer( array $task ): void {
+
+        $lock = json_decode( $this->revisionFile( $task, 'composer.lock', 16777216 ), true );
+        if ( !is_array( $lock['packages'] ?? null ) || !is_array( $lock['packages-dev'] ?? [] ) ) {
+            throw new RuntimeException( 'Netinkamas arba per didelis composer.lock.' );
+        }
+        $installed = [];
+        if ( is_file( 'vendor/composer/installed.json' ) ) {
+            $data = json_decode( file_get_contents( 'vendor/composer/installed.json' ), true );
+            $installed = $data['packages'] ?? $data;
+            if ( !is_array( $installed ) || !array_is_list( $installed ) ) {
+                throw new RuntimeException( 'Nepavyko perskaityti vendor/composer/installed.json.' );
+            }
+        }
+        $target = array_column( array_merge( $lock['packages'], $lock['packages-dev'] ?? [] ), null, 'name' );
+        $current = array_column( $installed, null, 'name' );
+        $changed = $task['composerChanges'] ?? [];
+        $version = static fn( $pkg ) => [ $pkg['version'] ?? null, $pkg['source']['reference'] ?? null, $pkg['dist']['reference'] ?? null ];
+        foreach ( $target + $current as $name => $package ) {
+            if ( isset( $target[$name], $current[$name] ) && !in_array( $name, $changed, true )
+                && $version( $target[$name] ) === $version( $current[$name] ) ) {
+                continue;
+            }
+            if ( !preg_match( '~^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$~iD', $name ) || strlen( $name ) > 140 ) {
+                throw new RuntimeException( 'Netinkamas Composer paketo pavadinimas.' );
+            }
+            if ( ( $package['type'] ?? null ) === 'metapackage' && !isset( $current[$name] ) ) {
+                continue;
+            }
+            $path = "vendor/$name";
+            $error = "Composer negali keisti $path. Patikrinkite katalogų rašymo teises.";
+            $parent = dirname( $path );
+            while ( $parent !== '.' && !is_dir( $parent ) ) {
+                $parent = dirname( $parent );
+            }
+            if ( !is_writable( $parent ) || !is_executable( $parent ) ) {
+                throw new RuntimeException( $error );
+            }
+            if ( !is_dir( $path ) || is_link( $path ) ) {
+                continue;
+            }
+            try {
+                $dirs = new RecursiveDirectoryIterator( $path, FilesystemIterator::SKIP_DOTS );
+                $tree = new RecursiveIteratorIterator( $dirs, RecursiveIteratorIterator::SELF_FIRST );
+                if ( !is_writable( $path ) || !is_executable( $path ) ) {
+                    throw new RuntimeException( $error );
+                }
+                foreach ( $tree as $entry ) {
+                    if ( !$entry->isLink() && $entry->isDir() && ( !$entry->isWritable() || !$entry->isExecutable() ) ) {
+                        throw new RuntimeException( $error );
+                    }
+                }
+            } catch ( UnexpectedValueException ) {
+                throw new RuntimeException( $error );
+            }
+        }
+    }
+
+    public function execute( array $task, callable $progress ): array {
+
+        foreach ( [ 'repo', 'branch', 'vcs' ] as $key ) {
+            if ( $this->policy[$key] !== $task[$key] ) {
+                throw new RuntimeException( 'Serverio repozitorija arba šaka nesutampa su dashboard.' );
+            }
+        }
+        $git = $task['vcs'] === 'git';
+        foreach ( [ $task['base'], $task['revision'] ] as $revision ) {
+            if ( !preg_match( $git ? '/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/D' : '/^[1-9][0-9]{0,15}$/D', $revision ) ) {
+                throw new RuntimeException( 'Netinkama revizija.' );
+            }
+        }
+        if ( !in_array( $task['workflow'], $this->policy['workflows'], true )
+            || array_diff( $task['locks'], [ 'composer.lock', 'package-lock.json' ] ) ) {
+            throw new RuntimeException( 'Serveris neleidžia scenarijaus.' );
+        }
+        [ $from, $files, $json ] = $git ? $this->inspectGit( $task ) : $this->inspectSvn( $task );
+        if ( $task['workflow'] === 'update' && $from !== $task['base'] ) {
+            throw new RuntimeException( 'Serverio revizija skiriasi. Rinkitės „Diegti su atnaujinimu“.' );
+        }
+        $package = in_array( 'package.json', $files, true ) ? $this->revisionFile( $task, 'package.json', 4194304 ) : null;
+        $steps = self::steps( $json ?? json_encode( (object) ( $this->policy['defaults'] ?? [] ) ), $files,
+            $this->policy['allow'], $task['workflow'], $package );
+        $allowRestore = ( $task['restore_lock_files'] ?? false ) === true;
+        $restore = $git ? $this->checkLocalFiles( $from, $task['revision'], $steps, $allowRestore ) : [];
+        if ( in_array( 'composer', $steps, true ) ) {
+            $this->checkComposer( $task );
+        }
+        if ( $task['stage'] === 'inspecting' ) {
+            return compact( 'from', 'steps', 'restore' );
+        }
+        if ( $task['stage'] !== 'deploying' || $steps !== $task['steps'] || $from !== $task['from']
+            || $restore !== ( $task['restore'] ?? [] ) ) {
+            throw new RuntimeException( 'Nuo patvirtinimo pasikeitė serveris arba veiksmai.' );
+        }
+        $rev = $task['revision'];
+        foreach ( $steps as $step ) {
+            if ( $step === 'report' ) {
+                break;
+            }
+            $progress( $step );
+            if ( $step === 'checkout' ) {
+                if ( $git ) {
+                    if ( $restore ) {
+                        if ( $this->git( 'rev-parse', 'HEAD' ) !== $from ) {
+                            throw new RuntimeException( 'Pasikeitė serverio revizija.' );
+                        }
+                        $this->restoreLocks( $restore, $from );
+                        $progress( 'checkout', true );
+                    }
+                    $this->git( 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', $rev );
+                    if ( $this->git( 'rev-parse', 'HEAD' ) !== $rev ) {
+                        throw new RuntimeException( 'Nepavyko patvirtinti Git revizijos.' );
+                    }
+                } else {
+                    $this->svn( 'update', '--ignore-externals', '--accept', 'postpone', '-r', $rev );
+                    if ( $this->run( [ 'svnversion', '.' ], 'SVN patikra nepavyko.' ) !== $rev ) {
+                        throw new RuntimeException( 'SVN konfliktas arba netiksli revizija.' );
+                    }
+                }
+                continue;
+            }
+            $args = match ( $step ) {
+                'composer' => [ 'composer', 'install', '--no-interaction', '--no-progress', '--no-plugins', '--no-scripts' ],
+                'npm' => [ 'npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund' ],
+                'build' => [ 'npm', '--ignore-scripts', 'run', 'build' ],
+                'migrations' => [ PHP_BINARY, 'yii', 'migrate', '--interactive=0' ],
+                'cache' => [ PHP_BINARY, 'yii', 'cache/flush-all', '--interactive=0' ],
+            };
+            $outputs = match ( $step ) {
+                'composer' => [ 'vendor' ],
+                'build' => [ 'assets/vue/dist', 'www/vue/dist' ],
+                default => [],
+            };
+            $this->runStep( $step, $args, $outputs );
+        }
+        return [ 'installed' => $rev ];
+    }
+
+    private function runStep( string $step, array $args, array $outputs ): void {
+
+        clearstatcache();
+        $previous = null;
+        foreach ( $outputs as $path ) {
+            if ( is_dir( $path ) && realpath( $path ) === getcwd() . '/' . $path
+                && ( fileperms( $path ) & 02050 ) === 02050 && filegroup( $path ) === filegroup( '.' )
+                && filegroup( '.' ) && function_exists( 'posix_getegid' ) && filegroup( '.' ) !== posix_getegid() ) {
+                // Archive extractors can apply the process umask again after creating files.
+                $previous = umask( 0027 );
+                break;
+            }
+        }
+        try {
+            $this->run( $args, "Nepavyko: $step. Patikrinkite svetainę ir serverio žurnalą.", 600 );
+        } finally {
+            if ( $previous !== null ) {
+                umask( $previous );
+            }
+        }
+        if ( $outputs && is_file( __DIR__ . '/permissions.py' ) ) {
+            $paths = implode( ', ', $outputs );
+            $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--check', $step ],
+                "Po $step nepavyko patvirtinti projekto grupės skaitymo teisių ($paths). Patikrinkite „Diegimo teisės (ACL)“." );
+        }
+    }
+}

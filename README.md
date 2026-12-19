@@ -1,0 +1,106 @@
+# Project Dashboard Agent
+
+Linux paskyrų agentas vykdo projektų diegimo ir ataskaitų užduotis. Pradinė versija paimta iš project-dashboard (ba30104). Projekto reporteris ir priklausomybių atnaujinimo agentas yra atskiri komponentai.
+
+## Įdiegimas
+
+Administratoriaus teisėmis klonuokite repozitoriją. Konfigūraciją ir privačius raktus laikykite už jos ribų.
+
+```sh
+git clone https://github.com/uniquexor/project-dashboard-agent.git /opt/project-dashboard-agent
+```
+
+Naujai tarnybai naudokite [systemd šabloną](bin/agent/project-dashboard@.service). Patikrinkite PHP kelią. Senesniuose serveriuose /opt/project-dashboard/agent gali būti simbolinė nuoroda į /opt/project-dashboard-agent/bin/agent. PHP tada naudoja ir tos pačios repozitorijos bin/report-worker.php.
+
+## Atnaujinimas
+
+Kai paskyra nevykdo užduočių, atnaujinkite kodą ir perkraukite jos tarnybą. Vietoje demo nurodykite paskyros vardą. Jei paskyrų kelios, perkraukite kiekvieną tarp užduočių.
+
+```sh
+cd /opt/project-dashboard-agent
+git pull --ff-only
+php tests/site-workflow.php
+systemctl restart project-dashboard@demo
+systemctl is-active project-dashboard@demo
+```
+
+## Paskyros konfigūracija
+
+Naudokite Linux, PHP CLI su curl, proc_open, GNU timeout, Git arba SVN. Kiekvienai ne root paskyrai skirkite atskirą konfigūraciją už viešo katalogo ribų (root ir paskyros grupė, 0640) bei privatų raktų katalogą (paskyros savininkas, 0700). Kiekvienos paskyros token sugeneruokite su `openssl rand -hex 32`. Nenaudokite reporterio rakto.
+
+```json
+{
+    "dashboard": "https://dashboard.example",
+    "username": "demo",
+    "token": "<64 hex>",
+    "root": "/home/demo",
+    "keys": "/var/lib/project-dashboard/demo",
+    "workflows": ["deploy", "update", "combined"],
+    "allow": ["checkout", "composer", "npm", "report"],
+    "projects": {
+        "23": { "params": true, "allow": ["checkout", "composer", "npm", "build", "migrations", "report"], "defaults": { "build": true } }
+    }
+}
+```
+
+Paskyros teisėmis vykdykite `php /opt/project-dashboard-agent/bin/agent/account.php /etc/project-dashboard/demo.json pair`. Serverio kortelėje pridėkite OS paskyrą su tuo pačiu vardu, baziniu katalogu ir gautu SHA-256. Paleiskite `project-dashboard@demo.service` naudodami pateiktą šabloną arba per cron be argumento serve kartą per minutę. Viena tarnyba aptarnauja visus paskyros projektus, o pcntl leidžia atskirai atlikti ilgesnius darbus.
+
+Projekto kelias turi būti tikras katalogas nurodytoje srityje, su yii, vendor ir veikiančiu reporter/send. Tikrinamas reporterio projekto ID. Yii config/params.php naudokite params. Numatytoji saugykla ir šaka nustatomos pagal vietinę Git arba SVN kopiją. Galima fiksuoti repo ir branch projekto nustatymuose serveryje. GitHub skaitymo raktas sukuriamas paskyros kataloge. Esamam raktui įrašykite identity (kelias, šalia turi būti .pub) arba existingAccess (naudoti dabartinę prieigą). Iš anksto patikrinkite GitHub SSH serverio raktą ir įrašykite į known_hosts arba nurodykite knownHosts kelią.
+
+### Projekto diegimo teisės Linux serveryje
+
+Administratoriui skirta komanda naudoja Python 3.6+, runuser ir Linux acl įrankius. Failas ir jo kelio katalogai turi priklausyti root ir būti apsaugoti nuo kitų naudotojų rašymo. Vykdytojui sudo teisių nereikia.
+
+Pridėję projektą, skiltyje „Diegimas → Diegimo teisės (ACL)“ nukopijuokite komandą. Patikrinkite vietinę OS paskyrą ir absoliutų projekto kelią. Vykdykite kaip root tik tada, kai projektas nediegiamas ir jo failai nekeičiami. Projekto katalogas turi priklausyti šiai paskyrai. Pavyzdys
+
+```sh
+python3 -I /opt/project-dashboard-agent/bin/agent/permissions.py demo '/home/demo/web'
+```
+
+Prieš kiekvieną pakeitimų grupę ankstesnės teisės įrašomos į komandos nurodyto katalogo before.acl failą. Jei komanda sustoja, ankstesnės grupės gali būti pakeistos. Atkurdami peržiūrėkite kopiją ir patikrinkite, ar keliai tebėra tie patys. Atkūrimas vykdomas per setfacl -P --restore su patikrinta kopija.
+
+Prieigos teisės taikomos lock failams, vendor, node_modules, assets/vue/dist, www/vue/dist, Git sekamų failų tėviniams katalogams ir Git darbiniams metaduomenims. Skriptas neseka simbolinių nuorodų ir nekeičia kelių kietųjų nuorodų turinčių failų ar .env failų. Git hooks praleidžiami.
+
+Prieš paleisdami patikrinkite projekto šakninio katalogo grupę ir PHP proceso narystę joje. Kai ši grupė turi skaitymo ir perėjimo teises, jos ID skiriasi nuo nulio ir savininko pagrindinės grupės ID, skriptas ją naudoja kaip bendrą skaitymo grupę. Kitu atveju atliekamas tik diegimo paskyros ACL paruošimas ir grupės patikra praleidžiama.
+
+Bendrai grupei skriptas paruošia vendor, assets/vue/dist ir www/vue/dist. Jei yra tėvinis katalogas, trūkstamą išvesties katalogą sukuria projekto savininko teisėmis. Esamiems failams nustato grupės skaitymą, katalogams papildomai suteikia perėjimo teisę, setgid ir paveldimas ACL. Esamiems projektams komandą paleiskite vieną kartą. Atkūrus before.acl naujai sukurti katalogai lieka.
+
+Kai išvesties katalogas paveldi bendrą projekto grupę ir turi grupės skaitymo bei perėjimo teises, vykdytojas Composer ir build žingsniams laikinai taiko umask 0027. Po šių žingsnių jis paleidžia permissions.py su `--check composer` arba `--check build` projekto paskyros teisėmis. Patikra vertina grupės prieigą pagal ACL ir kaukę. Ji nekeičia teisių ir netikrina PHP proceso narystės grupėje. Nepavykus patikrai diegimas sustoja, jau atlikti pakeitimai lieka. Patikrinkite teises ir prireikus pakartokite ACL paruošimą.
+
+### Ataskaitos
+
+Dashboard’as užsako naktines ataskaitas 03–04 val. savo laiku ir po diegimo. Patikrinę ryšį pašalinkite tik atitinkamus ankstesnius reporter/send cron įrašus ir išjunkite pavienes dashboard-site bei dashboard-refresh tarnybas. Vietinės reporterio eilės vykdytojas, jei naudojamas, turi likti. Registrų patikrai palikite inventory/check. Serverio inventorius siunčiamas atskirai kartą per serverį.
+
+### Projekto diegimo nustatymai
+
+Tikslinėje revizijoje projekto šaknyje galima laikyti `agent-workflows.json`. Jis visiškai pakeičia serverio projekto `defaults`. Visi trys laukai neprivalomi, jų reikšmės turi būti loginės.
+
+```json
+{ "build": true, "migrations": true, "cache": false }
+```
+
+Diegiant su priklausomybių atnaujinimu arba be jo, migracijos pagal nutylėjimą vykdomos, jei projekto `allow` sąraše yra `migrations`. Atskiro failo tam nereikia. Jei leidimo nėra, agentas praleidžia migracijas, o aiškiai nurodžius `"migrations": true` atmeta planą.
+
+Norėdami išjungti migracijas, įrašykite `{"migrations":false}` į `agent-workflows.json` arba, jei failo nėra, nustatykite `defaults.migrations` į `false`. Talpyklos išvalymas (`cache`) pagal nutylėjimą išjungtas.
+
+Prieš patvirtinimą ir diegimą Git vykdytojas tikrina vietinius pakeitimus tiek indekse, tiek darbiniame kataloge. Nesusiję pakeitimai lieka vietoje. Diegimą stabdo konfliktai su diegiama revizija, neišspręsti sujungimai, pakeistas sekamas agent-workflows.json ir suplanuotų veiksmų manifestų bei kitų saugomų kelių pakeitimai. Vykdytojas naudoja tik fast-forward ir nedaro automatinio stash. Klaidoje rodomi santykiniai failų keliai. Pasirinktiniai build skriptai gali naudoti ir kitus vietinius failus, todėl peržiūrėkite jų poveikį. SVN patikra išlieka griežta.
+
+Visuose trijuose scenarijuose po npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
+
+Vykdytojas tikrina vietinius leidimus prieš patvirtinimą ir prieš diegimą. Automatiškai nustatomi Composer ir npm pagal sekamus manifestus ir lock failus. Diegiama su išjungtais Composer papildiniais bei skriptais ir npm install skriptais. Build vykdo npm run build, migrations vykdo Yii migrate be interaktyvaus patvirtinimo, cache vykdo Yii cache/flush-all. Paprastas atnaujinimas praleidžia migracijas. Nežinomi laukai ir komandų eilutės atmetami. Build ir Yii gali vykdyti repozitorijos kodą, todėl tvirtinkite tik patikimas revizijas. Neduokite svetainei root ar Docker prieigos.
+
+### Autonominis diegimas
+
+Vykdytojui reikia privataus rašomo katalogo už projekto ribų. Kol diegimo eiga nepatvirtinta, pranešimai saugomi `$HOME/.project-dashboard-progress/`. Paskyros vykdytojas juos pakartotinai siunčia prisijungęs prie API, atskiras `site.php` vykdytojas tai daro per kitą paleidimą. Saugomi pranešimai apie žingsnius ir galutinį rezultatą. Diegimo komandų iš šių failų vykdytojas nekartoja. Po dviejų valandų be eigos patvirtinimo užduotis pažymima kaip neaiškios būsenos ir reikia rankinės patikros.
+
+Prieš pirmą diegimą patikrinkite ir esamus projektus, kurių `allow` sąraše jau yra `migrations`. Jiems migracijos dabar įjungtos pagal nutylėjimą.
+
+### Vietinių lock failų atkūrimas
+
+Patikrinkite, ar vykdytojo `HOME` yra rašomas ir už viešo projekto katalogo ribų.
+
+Kai serverio parinktis įjungta, per patikrą vykdytojas apskaičiuoja pakeistų failų SHA-256 ir perduoda planui. Prieš Git sujungimą jis išsaugo kopijas ir atkuria tik atitinkamam diegimo žingsniui reikalingus `composer.lock` ir `package-lock.json` iš dabartinės serverio revizijos. Ištrinti, į indeksą įtraukti ar po patikros pasikeitę failai sustabdo diegimą. Jei nepavyksta išsaugoti kopijų, failai neatkuriami. Po sujungimo vykdomi suplanuoti `composer install` ir `npm ci`, net kai revizija nepasikeitė.
+
+Kopijų katalogas yra `$HOME/.project-dashboard-locks/<SHA-256>`. Jo pavadinimą projekto šaknyje parodo `printf %s "$(pwd -P)" | sha256sum`. Kiekvienam failui paliekamos penkios naujausios kopijos su UTC data ir pradine Git revizija. Eigos lange rodoma, kuriuos failus numatyta atkurti ir ar vykdytojas patvirtino atkūrimą.
+
+Diegiama esamoje darbinėje kopijoje. Prieš migracijas pasirūpinkite atsargine kopija. Jei žingsnis nepavyksta, vykdymas sustoja, automatinio ankstesnės būsenos atkūrimo nėra. Po neaiškaus rezultato patikrinkite serverį ir repozitoriją. Po sėkmingo diegimo automatiškai vyksta reporter/send ir registrų patikra.

@@ -1,0 +1,6 @@
+.env*
+*.local.json
+*.pem
+*.key
+__pycache__/
+.idea/

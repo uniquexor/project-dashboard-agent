@@ -1,0 +1,16 @@
+[Unit]
+Description=Project Dashboard account %i
+After=network-online.target
+
+[Service]
+User=%i
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/php /opt/project-dashboard-agent/bin/agent/account.php /etc/project-dashboard/%i.json serve
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
