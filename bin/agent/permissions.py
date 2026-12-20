@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Offline root ACL setup and an unprivileged, read-only deployment check."""
+"""Offline root ACL setup, unprivileged Git access repair and deployment checks."""
 import os
 import pwd
 import re
@@ -106,6 +106,107 @@ def verify(step):
                     check_group(paths, gid)
     if paths:
         check_group(paths, gid)
+
+
+def application_file(path):
+    parts = path.lower().split('/')
+    if any(not p or p.startswith('.') or p in ('private', 'secrets', 'keys', 'runtime', 'storage',
+                                                'node_modules', 'vendor', 'backups') for p in parts):
+        return False
+    name = parts[-1]
+    if re.search(r'(^|[._-])(secrets?|passwords?|credentials|private|local|tokens?)([._-]|$)', name):
+        return False
+    return (path in ('composer.json', 'composer.lock', 'package.json', 'package-lock.json',
+                     'npm-shrinkwrap.json', 'yii', 'bin/inventory/install.sh', 'bin/inventory/install.ps1')
+            or name.endswith(('.php', '.phtml', '.inc', '.twig', '.html', '.css', '.js', '.mjs', '.vue',
+                              '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.woff', '.woff2')))
+
+
+def grant_read(fd, gid, directory):
+    # Work on pinned inodes, never a path that could have been replaced by a symlink.
+    info = os.fstat(fd)
+    needed = 5 if directory else 4
+    current = (info.st_mode >> 3) & 7
+    has_acl = 'system.posix_acl_access' in os.listxattr(fd)
+    if not has_acl:
+        if info.st_gid == gid:
+            if current & needed != needed:
+                os.fchmod(fd, stat.S_IMODE(info.st_mode) | (needed << 3))
+            return
+        if info.st_mode & needed == needed:
+            return
+    target = '/proc/self/fd/%d' % fd
+    acl = subprocess.check_output(['getfacl', '-cpne', '--', target], pass_fds=(fd,)) if has_acl else b''
+    entry = b'group::' if info.st_gid == gid else b'group:%d:' % gid
+    existing = 0
+    for line in acl.splitlines():
+        if line.startswith(entry):
+            rights = line.split(b'#effective:')[-1].split(b':')[-1].strip()
+            existing = sum(bit for bit, char in zip((4, 2, 1), b'rwx') if char in rights)
+    if existing & needed == needed:
+        return
+    # Expanding an ACL mask must not activate unrelated, deliberately masked rights.
+    if has_acl and current & needed != needed:
+        for line in acl.splitlines():
+            if line.startswith((b'default:', entry)) or b'#effective:' not in line:
+                continue
+            raw = line.split(b'#')[0].strip().split(b':')[-1]
+            if any(needed & ~current & bit and char in raw for bit, char in zip((4, 2, 1), b'rwx')):
+                sys.exit('Review restricted ACL mask before granting project read access')
+
+    def fmt(bits):
+        return ''.join(c if bits & b else '-' for c, b in zip('rwx', (4, 2, 1)))
+
+    rule = entry.decode() + fmt(existing | needed) + ',mask::' + fmt(current | needed)
+    subprocess.check_call(['setfacl', '-n', '-m', rule, '--', target], pass_fds=(fd,))
+
+
+def git_access(before, after, locks):
+    gid = project_group()
+    if gid is None:
+        return
+    changes = subprocess.check_output(['git', 'diff', '--raw', '-z', '--no-renames', '--no-ext-diff',
+                                       '--no-textconv', '--diff-filter=AMT', before, after, '--']).split(b'\0')
+    files = set(locks)
+    for meta, name in zip(changes[::2], changes[1::2]):
+        if meta.split()[1] in (b'100644', b'100755'):
+            files.add(os.fsdecode(name))
+    verified = {}
+    device = os.stat('.').st_dev
+    for path in sorted(files):
+        if not application_file(path):
+            continue
+        parent = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            prefix = ''
+            parts = path.split('/')
+            for index, name in enumerate(parts):
+                directory = index < len(parts) - 1
+                prefix = os.path.join(prefix, name)
+                flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                child = os.open(name, flags | (os.O_DIRECTORY if directory else 0), dir_fd=parent)
+                os.close(parent)
+                parent = child
+                info = os.fstat(child)
+                if info.st_dev != device or (not directory and (not stat.S_ISREG(info.st_mode)
+                        or info.st_nlink != 1 or info.st_mode & 0o6000 or info.st_uid != os.geteuid())):
+                    sys.exit('Unexpected Git output')
+                if prefix not in verified:
+                    grant_read(child, gid, directory)
+                    verified[prefix] = directory
+        finally:
+            os.close(parent)
+    paths = list(verified)
+    for start in range(0, len(paths), 200):
+        check_group({path: verified[path] for path in paths[start:start + 200]}, gid)
+
+
+if len(sys.argv) >= 4 and sys.argv[1] == '--git':
+    if (not os.geteuid() or not all(re.fullmatch('[a-f0-9]{40}([a-f0-9]{24})?', rev) for rev in sys.argv[2:4])
+            or not set(sys.argv[4:]) <= {'composer.lock', 'package-lock.json'}):
+        sys.exit('Expected project account, two Git revisions and optional lock files')
+    git_access(sys.argv[2], sys.argv[3], sys.argv[4:])
+    sys.exit(0)
 
 
 if len(sys.argv) >= 3 and sys.argv[1] == '--preflight' and set(sys.argv[2:]) <= outputs.keys():

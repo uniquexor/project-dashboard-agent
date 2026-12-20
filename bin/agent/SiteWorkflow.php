@@ -285,6 +285,7 @@ final class SiteWorkflow {
             }
         }
         $this->git( 'restore', '--source=' . $from, '--worktree', '--', ...array_keys( $restore ) );
+        $this->gitAccess( $from, $from, array_keys( $restore ) );
         $entries = scandir( $dir, SCANDIR_SORT_DESCENDING ) ?: [];
         foreach ( array_keys( $restore ) as $file ) {
             $pattern = '/^\d{8}-\d{6}-\d{6}-[a-f0-9]{40}(?:[a-f0-9]{24})?-' . preg_quote( $file, '/' ) . '$/D';
@@ -421,6 +422,9 @@ final class SiteWorkflow {
         if ( in_array( 'composer', $steps, true ) ) {
             $this->checkComposer( $task );
         }
+        if ( $git && ( $restore || $from !== $task['revision'] ) && !is_file( __DIR__ . '/permissions.py' ) ) {
+            throw new RuntimeException( 'Diegimo teisės (ACL). Kartu su SiteWorkflow.php įdiekite permissions.py.' );
+        }
         $checks = array_intersect( $steps, [ 'composer', 'build' ] );
         if ( $checks && is_file( __DIR__ . '/permissions.py' ) ) {
             $problem = $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--preflight', ...$checks ],
@@ -462,6 +466,9 @@ final class SiteWorkflow {
                     if ( $this->git( 'rev-parse', 'HEAD' ) !== $rev ) {
                         throw new RuntimeException( 'Nepavyko patvirtinti Git revizijos.' );
                     }
+                    if ( $from !== $rev ) {
+                        $this->gitAccess( $from, $rev );
+                    }
                 } else {
                     $this->svn( 'update', '--ignore-externals', '--accept', 'postpone', '-r', $rev );
                     if ( $this->run( [ 'svnversion', '.' ], 'SVN patikra nepavyko.' ) !== $rev ) {
@@ -485,6 +492,12 @@ final class SiteWorkflow {
             $this->runStep( $step, $args, $outputs );
         }
         return [ 'installed' => $rev ];
+    }
+
+    private function gitAccess( string $from, string $rev, array $locks = [] ): void {
+
+        $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--git', $from, $rev, ...$locks ],
+            'Diegimo teisės (ACL). Po Git nepavyko užtikrinti projekto grupės skaitymo prieigos.' );
     }
 
     private function runStep( string $step, array $args, array $outputs ): void {

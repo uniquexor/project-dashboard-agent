@@ -106,3 +106,76 @@ test "$(stat -c '%g:%a' "$project/vendor/test/pkg")" = "$original"
 rm -- "$first/before.acl" "$backup/before.acl"
 rmdir "$first" "$backup"
 echo "Shared group ACL OK"
+
+# Real fast-forward under the service umask. The source group is not inherited.
+mkdir "$temp/work"
+chown "$user" "$temp/work"
+cd "$temp/work"
+runuser -u "$user" -- bash -se <<'SETUP'
+umask 077
+git init -q -b main source
+cd source
+git config user.name test
+git config user.email test@example.org
+mkdir components
+echo old >components/Worker.php
+echo old >unchanged.php
+git add .
+git commit -qm base
+cd ..
+git clone -q source live
+cd source
+mkdir -p modules/api/controllers private bin/inventory
+echo new >components/Worker.php
+echo controller >'modules/api/controllers/test name.php'
+echo installer >bin/inventory/install.sh
+echo secret >.env
+echo secret >private/inside.php
+echo secret >credentials.php
+ln -s .env link.php
+git add .
+git commit -qm update
+SETUP
+cd live
+chgrp "$group" . components
+chmod 750 . components
+runuser -u "$user" -- php -r '
+    require dirname($argv[1]) . "/SiteWorkflow.php";
+    umask(0077);
+    $policy = ["repo"=>realpath("../source"), "branch"=>"main", "vcs"=>"git",
+        "workflows"=>["deploy"], "allow"=>["checkout","report"]];
+    $rev = trim(shell_exec("git -C ../source rev-parse HEAD"));
+    $task = $policy + ["workflow"=>"deploy", "locks"=>[], "revision"=>$rev, "base"=>$rev];
+    $site = new SiteWorkflow($policy);
+    $progress = static function () {};
+    $plan = $site->execute($task + ["stage"=>"inspecting"], $progress);
+    $site->execute($task + $plan + ["stage"=>"deploying"], $progress);
+    if (umask() !== 0077) throw new Exception("Leaked checkout umask");
+' "$script"
+test "$(cat components/Worker.php)" = new
+for file in components/Worker.php 'modules/api/controllers/test name.php' bin/inventory/install.sh; do
+    runuser -u "$reader" -- test -r "$file"
+    runuser -u "$reader" -- test ! -w "$file"
+done
+for file in .git/config .env private/inside.php credentials.php unchanged.php link.php; do
+    runuser -u "$reader" -- test ! -r "$file"
+done
+rev=$(runuser -u "$user" -- git rev-parse HEAD)
+runuser -u "$user" -- sh -c 'umask 077; touch composer.lock'
+runuser -u "$user" -- python3 -I "$script" --git "$rev" "$rev" composer.lock
+runuser -u "$reader" -- test -r composer.lock
+runuser -u "$reader" -- test ! -w composer.lock
+# A read bit hidden by the mask for an unrelated user must stay hidden.
+setfacl -m u:65534:r--,m::--- composer.lock
+if runuser -u "$user" -- python3 -I "$script" --git "$rev" "$rev" composer.lock; then
+    echo 'Unexpectedly widened a restricted ACL mask' >&2
+    exit 1
+fi
+getfacl -cp composer.lock | grep -Fxq 'mask::---'
+runuser -u "$user" -- ln -s .env package-lock.json
+if runuser -u "$user" -- python3 -I "$script" --git "$rev" "$rev" package-lock.json 2>/dev/null; then
+    echo 'Followed a symlink during Git repair' >&2
+    exit 1
+fi
+runuser -u "$reader" -- test ! -r .env
+echo "Git checkout ACL OK"
