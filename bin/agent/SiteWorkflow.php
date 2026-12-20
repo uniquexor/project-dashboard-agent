@@ -234,25 +234,36 @@ final class SiteWorkflow {
             }
             throw new RuntimeException( $message . $names );
         }
-        return $restore;
+        return [ $restore, array_keys( $changed ) ];
     }
 
-    private function restoreLocks( array $restore, string $from ): void {
+    private function deploymentDirectory( bool $create ): string {
 
         $home = realpath( getenv( 'HOME' ) ?: '.' );
         $root = getcwd();
-        $error = 'Nepavyko saugiai išsaugoti lock failų kopijų. Patikrinkite vykdytojo namų katalogą.';
+        $error = 'Nepavyko paruošti diegimo būsenos. Patikrinkite vykdytojo namų katalogą.';
         if ( !$home || !$root || str_starts_with( $home . '/', $root . '/' ) ) {
             throw new RuntimeException( $error );
         }
         $dir = $home;
-        foreach ( [ '.project-dashboard-locks', hash( 'sha256', $root ) ] as $part ) {
+        $parts = [ '.project-dashboard-locks', hash( 'sha256', $root ) ];
+        if ( !$create ) {
+            return $dir . '/' . implode( '/', $parts );
+        }
+        foreach ( $parts as $part ) {
             $dir .= '/' . $part;
             if ( str_starts_with( $dir . '/', $root . '/' ) || is_link( $dir )
                 || ( !is_dir( $dir ) && !@mkdir( $dir, 0700 ) ) || ( fileperms( $dir ) & 0077 ) !== 0 ) {
                 throw new RuntimeException( $error );
             }
         }
+        return $dir;
+    }
+
+    private function restoreLocks( array $restore, string $from ): void {
+
+        $dir = $this->deploymentDirectory( true );
+        $error = 'Nepavyko saugiai išsaugoti lock failų kopijų.';
         $stamp = ( new DateTimeImmutable( 'now', new DateTimeZone( 'UTC' ) ) )->format( 'Ymd-His-u' );
         foreach ( $restore as $file => $hash ) {
             $backup = "$dir/$stamp-$from-$file";
@@ -333,6 +344,39 @@ final class SiteWorkflow {
             ? [ 'git', 'show', "$rev:$file" ]
             : [ 'svn', '--non-interactive', '--no-auth-cache', 'cat', '-r', $rev, $this->policy['repo'] . '/' . $file ];
         return $this->run( $args, "Nepavyko perskaityti $file.", 90, $limit );
+    }
+
+    private function svnChanges( string $from, string $revision ): array {
+
+        if ( $from === $revision ) {
+            return [];
+        }
+        $summary = $this->svn( 'diff', '--summarize', '--depth', 'files', '-r', "$from:$revision", $this->policy['repo'] );
+        return array_map( 'basename', explode( "\n", $summary ) );
+    }
+
+    private function selectInstalls( array $steps, array $task, array $changed, array $restore ): array {
+
+        // Inspection precedes the builder's lock commit. Include both planned and restored locks.
+        $inputs = array_merge( $changed, $task['locks'], array_keys( $restore ) );
+        $pending = array_intersect( $steps, [ 'composer', 'npm' ] ) ? $this->deploymentDirectory( false ) : null;
+        $skip = [];
+        if ( in_array( 'composer', $steps, true ) && !array_intersect( $inputs, [ 'composer.json', 'composer.lock' ] )
+            && empty( $task['composerChanges'] )
+            && is_file( 'vendor/composer/installed.json' ) && !is_dir( "$pending/pending-composer" ) ) {
+            $skip[] = 'composer';
+        }
+        if ( in_array( 'npm', $steps, true )
+            && !array_intersect( $inputs, [ 'package.json', 'package-lock.json', 'npm-shrinkwrap.json', '.npmrc' ] )
+            && is_dir( 'node_modules' ) && !is_dir( "$pending/pending-npm" ) ) {
+            $skip[] = 'npm';
+        }
+        $steps = array_values( array_diff( $steps, $skip ) );
+        // Older dashboards require a trailing report in every plan.
+        if ( ( $task['optional_report'] ?? false ) === true && !array_intersect( $steps, [ 'composer', 'npm' ] ) ) {
+            array_pop( $steps );
+        }
+        return $steps;
     }
 
     private function checkComposer( array $task ): void {
@@ -418,7 +462,10 @@ final class SiteWorkflow {
         $steps = self::steps( $json ?? json_encode( (object) ( $this->policy['defaults'] ?? [] ) ), $files,
             $this->policy['allow'], $task['workflow'], $package );
         $allowRestore = ( $task['restore_lock_files'] ?? false ) === true;
-        $restore = $git ? $this->checkLocalFiles( $from, $task['revision'], $steps, $allowRestore ) : [];
+        [ $restore, $changed ] = $git
+            ? $this->checkLocalFiles( $from, $task['revision'], $steps, $allowRestore )
+            : [ [], $this->svnChanges( $from, $task['revision'] ) ];
+        $steps = $this->selectInstalls( $steps, $task, $changed, $restore );
         if ( in_array( 'composer', $steps, true ) ) {
             $this->checkComposer( $task );
         }
@@ -448,12 +495,21 @@ final class SiteWorkflow {
             throw new RuntimeException( 'Nuo patvirtinimo pasikeitė serveris arba veiksmai.' );
         }
         $rev = $task['revision'];
+        $pending = [];
         foreach ( $steps as $step ) {
             if ( $step === 'report' ) {
                 break;
             }
             $progress( $step );
             if ( $step === 'checkout' ) {
+                // A failed install may leave HEAD at the target revision. Keep a per-manager retry marker.
+                foreach ( array_intersect( $steps, [ 'composer', 'npm' ] ) as $manager ) {
+                    $path = $this->deploymentDirectory( true ) . '/pending-' . $manager;
+                    if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
+                        throw new RuntimeException( 'Nepavyko pažymėti nebaigto paketų diegimo.' );
+                    }
+                    $pending[$manager] = $path;
+                }
                 if ( $git ) {
                     if ( $restore ) {
                         if ( $this->git( 'rev-parse', 'HEAD' ) !== $from ) {
@@ -490,6 +546,9 @@ final class SiteWorkflow {
                 default => [],
             };
             $this->runStep( $step, $args, $outputs );
+            if ( isset( $pending[$step] ) && !@rmdir( $pending[$step] ) ) {
+                throw new RuntimeException( 'Nepavyko patvirtinti paketų diegimo pabaigos.' );
+            }
         }
         return [ 'installed' => $rev ];
     }

@@ -75,7 +75,7 @@ Kai išvesties katalogas paveldi bendrą projekto grupę ir turi grupės skaitym
 
 ### Ataskaitos
 
-Dashboard’as užsako naktines ataskaitas 03–04 val. savo laiku ir po diegimo. Patikrinę ryšį pašalinkite tik atitinkamus ankstesnius reporter/send cron įrašus ir išjunkite pavienes dashboard-site bei dashboard-refresh tarnybas. Vietinės reporterio eilės vykdytojas, jei naudojamas, turi likti. Registrų patikrai palikite inventory/check. Serverio inventorius siunčiamas atskirai kartą per serverį.
+Dashboard’as užsako naktines ataskaitas 03–04 val. savo laiku ir po priklausomybių diegimo. Patikrinę ryšį pašalinkite tik atitinkamus ankstesnius reporter/send cron įrašus ir išjunkite pavienes dashboard-site bei dashboard-refresh tarnybas. Vietinės reporterio eilės vykdytojas, jei naudojamas, turi likti. Registrų patikrai palikite inventory/check. Serverio inventorius siunčiamas atskirai kartą per serverį.
 
 ### Projekto diegimo nustatymai
 
@@ -91,7 +91,9 @@ Norėdami išjungti migracijas, įrašykite `{"migrations":false}` į `agent-wor
 
 Prieš patvirtinimą ir diegimą Git vykdytojas tikrina vietinius pakeitimus tiek indekse, tiek darbiniame kataloge. Nesusiję pakeitimai lieka vietoje. Diegimą stabdo konfliktai su diegiama revizija, neišspręsti sujungimai, pakeistas sekamas agent-workflows.json ir suplanuotų veiksmų manifestų bei kitų saugomų kelių pakeitimai. Vykdytojas naudoja tik fast-forward ir nedaro automatinio stash. Klaidoje rodomi santykiniai failų keliai. Pasirinktiniai build skriptai gali naudoti ir kitus vietinius failus, todėl peržiūrėkite jų poveikį. SVN patikra išlieka griežta.
 
-Visuose trijuose scenarijuose po npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
+Vykdytojas lygina darbinės kopijos ir tikslinę Git arba SVN revizijas. Composer diegimą lemia composer.json ir composer.lock, npm diegimą – package.json, package-lock.json, npm-shrinkwrap.json ir .npmrc projekto šaknyje. Vykdytojas taip pat įtraukia suplanuotus ir atkuriamus lock failus. Jei nėra vendor/composer/installed.json arba node_modules, diegiamos atitinkamos priklausomybės. Kad po nepavykusio diegimo būtų galima pakartoti tik nebaigtus žingsnius, prieš revizijos keitimą vykdytojas privačiame projekto kopijų kataloge sukuria pending-composer arba pending-npm katalogus. Po kiekvieno sėkmingo žingsnio jo žymą pašalina.
+
+Visuose trijuose scenarijuose net ir praleidus npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
 
 Vykdytojas tikrina vietinius leidimus prieš patvirtinimą ir prieš diegimą. Automatiškai nustatomi Composer ir npm pagal sekamus manifestus ir lock failus. Diegiama su išjungtais Composer papildiniais bei skriptais ir npm install skriptais. Build vykdo npm run build, migrations vykdo Yii migrate be interaktyvaus patvirtinimo, cache vykdo Yii cache/flush-all. Paprastas atnaujinimas praleidžia migracijas. Nežinomi laukai ir komandų eilutės atmetami. Build ir Yii gali vykdyti repozitorijos kodą, todėl tvirtinkite tik patikimas revizijas. Neduokite svetainei root ar Docker prieigos.
 
@@ -109,4 +111,4 @@ Kai serverio parinktis įjungta, per patikrą vykdytojas apskaičiuoja pakeistų
 
 Kopijų katalogas yra `$HOME/.project-dashboard-locks/<SHA-256>`. Jo pavadinimą projekto šaknyje parodo `printf %s "$(pwd -P)" | sha256sum`. Kiekvienam failui paliekamos penkios naujausios kopijos su UTC data ir pradine Git revizija. Eigos lange rodoma, kuriuos failus numatyta atkurti ir ar vykdytojas patvirtino atkūrimą.
 
-Diegiama esamoje darbinėje kopijoje. Prieš migracijas pasirūpinkite atsargine kopija. Jei žingsnis nepavyksta, vykdymas sustoja, automatinio ankstesnės būsenos atkūrimo nėra. Po neaiškaus rezultato patikrinkite serverį ir repozitoriją. Po sėkmingo diegimo automatiškai vyksta reporter/send ir registrų patikra.
+Diegiama esamoje darbinėje kopijoje. Prieš migracijas pasirūpinkite atsargine kopija. Jei žingsnis nepavyksta, vykdymas sustoja, automatinio ankstesnės būsenos atkūrimo nėra. Po neaiškaus rezultato patikrinkite serverį ir repozitoriją. Po sėkmingo diegimo „Dashboard“ užsako reporter/send ir registrų patikrą tik jei vykdytas composer install arba npm ci. Kitais atvejais užduotis baigiama iškart. Rankinės ir naktinės ataskaitos nesikeičia.

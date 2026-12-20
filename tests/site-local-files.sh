@@ -23,7 +23,8 @@ cd source
 echo '{"packages":[],"new":1}' >composer.lock
 git commit -qam update
 cd ../live
-mkdir ../tools
+mkdir -p ../tools vendor/composer node_modules
+cp composer.lock vendor/composer/installed.json
 for tool in composer npm; do
     printf '#!/bin/sh\necho "$0 $1" >>../installs\n' >"../tools/$tool"
     chmod +x "../tools/$tool"
@@ -40,11 +41,11 @@ php <<'PHP'
 require getenv( 'WORKFLOW' );
 $policy = [
     'repo' => realpath( '../source' ), 'branch' => 'main', 'vcs' => 'git',
-    'workflows' => [ 'update', 'deploy' ], 'allow' => [ 'checkout', 'composer', 'npm', 'report' ],
+    'workflows' => [ 'update', 'deploy', 'combined' ], 'allow' => [ 'checkout', 'composer', 'npm', 'report' ],
 ];
 $site = new SiteWorkflow( $policy );
 $task = $policy + [
-    'workflow' => 'update', 'locks' => [ 'composer.lock' ], 'base' => trim( shell_exec( 'git rev-parse HEAD' ) ),
+    'workflow' => 'update', 'optional_report' => true, 'locks' => [ 'composer.lock' ], 'base' => trim( shell_exec( 'git rev-parse HEAD' ) ),
     'revision' => trim( shell_exec( 'git -C ../source rev-parse HEAD' ) ), 'stage' => 'inspecting',
 ];
 $stop = static fn() => throw new Exception( 'Unexpected checkout' );
@@ -59,6 +60,9 @@ $blocked = static function ( $task, $file ) use ( $site, $stop ) {
     }
 };
 $prepared = $site->execute( $task, $stop );
+if ( $prepared['steps'] !== [ 'checkout', 'composer', 'report' ] ) {
+    throw new Exception( 'Only the changed Composer lock requires installation' );
+}
 $deploy = [ 'stage' => 'deploying' ] + $task + $prepared;
 foreach ( [ 'composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'agent-workflows.json' ] as $file ) {
     $old = file_get_contents( $file );
@@ -119,12 +123,25 @@ $same = [ 'base' => $task['revision'], 'locks' => [], 'workflow' => 'deploy' ] +
 for ( $i = 1; $i <= 6; $i++ ) {
     file_put_contents( 'package-lock.json', "copy $i" );
     $prepared = $site->execute( $same, $stop );
+    if ( $prepared['steps'] !== [ 'checkout', 'npm', 'report' ] ) {
+        throw new Exception( 'Restoring the npm lock must only reinstall npm' );
+    }
     $site->execute( [ 'stage' => 'deploying' ] + $same + $prepared, static function () {} );
 }
 if ( array_map( 'file_get_contents', glob( "$backups/*-package-lock.json" ) ) !== [ 'copy 2', 'copy 3', 'copy 4', 'copy 5', 'copy 6' ]
-    || count( glob( "$backups/*-composer.lock" ) ) !== 1 || count( file( '../installs' ) ) !== 14 ) {
+    || count( glob( "$backups/*-composer.lock" ) ) !== 1 || count( file( '../installs' ) ) !== 8 ) {
     throw new Exception( 'Expected five copies per file and installs even at the same revision' );
 }
+$checkPlan = static function ( array $task, array $steps ) use ( $site, $stop ) {
+    $prepared = $site->execute( $task, $stop );
+    if ( $prepared['steps'] !== $steps ) {
+        throw new Exception( 'Unexpected deployment plan: ' . implode( ',', $prepared['steps'] ) );
+    }
+    return [ 'stage' => 'deploying' ] + $task + $prepared;
+};
+$checkPlan( $same, [ 'checkout' ] );
+$checkPlan( [ 'workflow' => 'combined', 'locks' => [ 'package-lock.json' ] ] + $same, [ 'checkout', 'npm', 'report' ] );
+$checkPlan( [ 'workflow' => 'update', 'locks' => [ 'composer.lock' ] ] + $same, [ 'checkout', 'composer', 'report' ] );
 shell_exec( "cd ../source && echo incoming >'keičiamas failas.php' && echo incoming >untracked && git add . && git commit -qm deploy" );
 $task['base'] = $task['revision'] = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );
 $task['workflow'] = 'deploy';
