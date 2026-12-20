@@ -63,7 +63,11 @@ Prieigos teisės taikomos lock failams, vendor, node_modules, assets/vue/dist, w
 
 Prieš paleisdami patikrinkite projekto šakninio katalogo grupę ir PHP proceso narystę joje. Kai ši grupė turi skaitymo ir perėjimo teises, jos ID skiriasi nuo nulio ir savininko pagrindinės grupės ID, skriptas ją naudoja kaip bendrą skaitymo grupę. Kitu atveju atliekamas tik diegimo paskyros ACL paruošimas ir grupės patikra praleidžiama.
 
-Bendrai grupei skriptas paruošia vendor, assets/vue/dist ir www/vue/dist. Jei yra tėvinis katalogas, trūkstamą išvesties katalogą sukuria projekto savininko teisėmis. Esamiems failams nustato grupės skaitymą, katalogams papildomai suteikia perėjimo teisę, setgid ir paveldimas ACL. Esamiems projektams komandą paleiskite vieną kartą. Atkūrus before.acl naujai sukurti katalogai lieka.
+Bendrai grupei skriptas paruošia vendor, assets/vue/dist ir www/vue/dist. Jei yra tėvinis katalogas, trūkstamą išvesties katalogą sukuria projekto savininko teisėmis. Esamiems failams nustato grupės skaitymą, katalogams papildomai suteikia perėjimo teisę, setgid ir paveldimas ACL. Atskiras paveldimas grupės ACL įrašas išlaiko skaitymo prieigą ir tada, kai katalogas praranda setgid. Anksčiau paruoštiems projektams komandą pakartokite, jei tokio įrašo nėra. Atkūrus before.acl naujai sukurti katalogai lieka.
+
+Rengdamas planą ir prieš keisdamas reviziją vykdytojas paleidžia permissions.py --preflight suplanuotiems Composer ir build žingsniams. Aptikęs bendrą projekto grupę tikrina vendor ir esamų Vue dist katalogų skaitymą ir paveldėjimą. Failų medžio neperžiūri. Jei nėra nė vieno dist, tikrina žinomus išvesties kelius su esamu tėviniu katalogu. Jei grupės neaptinka, grupės patikrą praleidžia. Atnaujinkite SiteWorkflow.php, SiteClient.php ir permissions.py kartu.
+
+Vykdytojas matuoja laiką tarp žingsnių pradžios pranešimų, įskaitant ryšio laiką. Autonominio diegimo žurnalas išsaugo ir trukmes. Ataskaitos laikas skaičiuojamas nuo diegimo patvirtinimo iki galutinės būsenos užregistravimo valdymo skydelyje.
 
 Kai išvesties katalogas paveldi bendrą projekto grupę ir turi grupės skaitymo bei perėjimo teises, vykdytojas Composer ir build žingsniams laikinai taiko umask 0027. Po šių žingsnių jis paleidžia permissions.py su `--check composer` arba `--check build` projekto paskyros teisėmis. Patikra vertina grupės prieigą pagal ACL ir kaukę. Ji nekeičia teisių ir netikrina PHP proceso narystės grupėje. Nepavykus patikrai diegimas sustoja, jau atlikti pakeitimai lieka. Patikrinkite teises ir prireikus pakartokite ACL paruošimą.
 

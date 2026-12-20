@@ -51,6 +51,10 @@ $online = static function ( $policy, $message ) use ( &$received ) {
 runSite( $policy, $offline );
 if ( !is_file( 'code' ) || !is_file( SiteProgress::path( $policy ) ) ) throw new Exception( 'Missing deployment or journal' );
 runSite( $policy, $online );
+if ( array_column( $received, 'completedStep' ) !== [ 'checkout', 'npm', 'migrations' ]
+    || count( array_filter( array_column( $received, 'durationMs' ), 'is_int' ) ) !== 3 ) {
+    throw new Exception( 'Missing offline timings' );
+}
 if ( array_column( $received, 'step' ) !== [ 'npm', 'migrations' ] || $received[2]['installed'] !== $rev
     || file_get_contents( '../calls' ) !== "npm\nmigration\n" || is_file( SiteProgress::path( $policy ) ) ) {
     throw new Exception( 'Expected ordered delivery without re-running commands' );
@@ -60,7 +64,7 @@ $received = [];
 touch( '../fail' );
 runSite( $policy, $offline );
 runSite( $policy, $online );
-if ( !isset( $received[1]['error'] ) || file_get_contents( '../calls' ) !== "npm\nmigration\nnpm\n" ) {
+if ( ( $received[1]['completedStep'] ?? null ) !== 'npm' || !isset( $received[1]['error'] ) || file_get_contents( '../calls' ) !== "npm\nmigration\nnpm\n" ) {
     throw new Exception( 'Command failure must stop migrations and be reported' );
 }
 try {

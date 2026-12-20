@@ -64,6 +64,27 @@ for pass in 1 2; do
         runuser -u "$reader" -- test ! -w "$path/child$pass"
     done
     runuser -u "$reader" -- test ! -r "$secret"
+    # Keep the web group readable even if a deployment clears the setgid bit.
+    runuser -u "$user" -- chmod g-s assets/vue/dist
+    runuser -u "$user" -- sh -c 'umask 077; mkdir "$1"; touch "$1/example"' sh "assets/vue/dist/plain$pass"
+    preflight() {
+        runuser -u "$user" -- python3 -I "$script" --preflight composer build
+    }
+    test -z "$(preflight)"
+    chmod g-rx assets/vue/dist
+    test "$(preflight)" = "read assets/vue/dist"
+    chmod g+rx assets/vue/dist
+    setfacl -m d:m::--- assets/vue/dist
+    test "$(preflight)" = "inherit assets/vue/dist"
+    setfacl -m "d:m::r-x,d:g:$group:---" assets/vue/dist
+    test "$(preflight)" = "inherit assets/vue/dist"
+    setfacl -m "d:g:$group:r-x" assets/vue/dist
+    test -z "$(preflight)"
+    probe="assets/vue/dist/plain$pass/example"
+    test "$(stat -c %G "$probe")" != "$group"
+    runuser -u "$reader" -- test -r "$probe"
+    runuser -u "$reader" -- test ! -w "$probe"
+    runuser -u "$reader" -- test ! -w "assets/vue/dist/plain$pass"
     runuser -u "$user" -- python3 -I "$script" --check composer
     runuser -u "$user" -- python3 -I "$script" --check build
     runuser -u "$user" -- php -r '

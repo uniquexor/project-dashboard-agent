@@ -421,6 +421,21 @@ final class SiteWorkflow {
         if ( in_array( 'composer', $steps, true ) ) {
             $this->checkComposer( $task );
         }
+        $checks = array_intersect( $steps, [ 'composer', 'build' ] );
+        if ( $checks && is_file( __DIR__ . '/permissions.py' ) ) {
+            $problem = $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--preflight', ...$checks ],
+                'Nepavyko patikrinti diegimo teisių (ACL).' );
+            if ( $problem !== '' ) {
+                [ $reason, $path ] = explode( ' ', $problem, 2 ) + [ 1 => '' ];
+                $message = match ( $reason ) {
+                    'directory' => "Trūksta vietinio katalogo $path arba naudojama nuoroda.",
+                    'read' => "Projekto grupė negali skaityti katalogo $path arba į jį įeiti.",
+                    'inherit' => "Kataloge $path nauji failai gali nepaveldėti grupės skaitymo teisių.",
+                    default => 'Nepavyko patikrinti katalogų.',
+                };
+                throw new RuntimeException( "Diegimo teisės (ACL). $message" );
+            }
+        }
         if ( $task['stage'] === 'inspecting' ) {
             return compact( 'from', 'steps', 'restore' );
         }

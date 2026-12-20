@@ -53,6 +53,39 @@ def check_group(paths, gid):
     paths.clear()
 
 
+def preflight(steps):
+    gid = project_group()
+    if gid is None:
+        return
+    for step in steps:
+        trees = outputs[step]
+        if step == 'build':
+            # Alternative layouts need not both have a dist directory.
+            trees = [tree for tree in trees if os.path.lexists(tree)] or trees
+        for tree in trees:
+            parent = os.path.dirname(tree)
+            if parent and not os.path.isdir(parent):
+                continue
+            if os.path.realpath(tree) != os.path.abspath(tree) or not os.path.isdir(tree):
+                return 'directory ' + tree
+            info = os.stat(tree)
+            inherits_group = info.st_gid == gid and info.st_mode & stat.S_ISGID
+            acl = subprocess.check_output(['getfacl', '-cne', '--', tree]).splitlines()
+            for prefix in (b'', b'default:'):
+                # With no default ACL, runStep uses umask 0027 on setgid outputs.
+                if prefix and not any(line.startswith(prefix) for line in acl):
+                    if not inherits_group:
+                        return 'inherit ' + tree
+                    continue
+                owning = inherits_group if prefix else info.st_gid == gid
+                rights = set()
+                for line in acl:
+                    if line.startswith(prefix + b'group:%d:' % gid) or (owning and line.startswith(prefix + b'group::')):
+                        rights.update(line.split(b'#effective:')[-1].split(b':')[-1].strip())
+                if not rights.issuperset(b'rx'):
+                    return ('inherit ' if prefix else 'read ') + tree
+
+
 def verify(step):
     gid = project_group()
     if gid is None:
@@ -74,6 +107,12 @@ def verify(step):
     if paths:
         check_group(paths, gid)
 
+
+if len(sys.argv) >= 3 and sys.argv[1] == '--preflight' and set(sys.argv[2:]) <= outputs.keys():
+    if not os.geteuid():
+        sys.exit('Run deployment checks as the project account')
+    print(preflight(sys.argv[2:]) or '')
+    sys.exit(0)
 
 if len(sys.argv) == 3 and sys.argv[1] == '--check' and sys.argv[2] in outputs:
     if not os.geteuid():
@@ -162,9 +201,8 @@ def flush():
                 if not readable:
                     rule += ',d:g::---'
             if readable:
-                rule += ',d:g::r-x'
-                if b'\ndefault:' + named in body:
-                    rule += ',d:g:%d:r-x' % gid
+                # The owning group can change if a deployment clears setgid.
+                rule += ',d:g::r-x,d:g:%d:r-x' % gid
         groups[rule].append(fd)
         log.write(b'# file: ' + os.fsencode(root + '/' + path) + b'\n' + body + b'\n\n')
     log.flush()

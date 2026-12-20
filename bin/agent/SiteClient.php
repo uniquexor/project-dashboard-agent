@@ -118,12 +118,25 @@ function runSite( array $policy, ?Closure $send = null ): void {
     }
     $identity = [ 'job' => $task['job'], 'stage' => $task['stage'] ];
     $journal = null;
+    $current = null;
+    $started = 0;
+    // Measure locally so replaying a journal cannot compress several steps into one second.
+    $elapsed = static function () use ( &$current, &$started ): array {
+        return $current === null ? [] : [ 'completedStep' => $current, 'durationMs' => (int) ( ( hrtime( true ) - $started ) / 1e6 ) ];
+    };
     try {
         if ( $task['stage'] === 'deploying' && ( $task['autonomous_deploy'] ?? false ) === true ) {
             $journal = new SiteProgress( $policy, $send );
         }
-        $result = ( new SiteWorkflow( $policy ) )->execute( $task, static function ( $step, bool $restored = false ) use ( $identity, $policy, $journal, $send ) {
+        $result = ( new SiteWorkflow( $policy ) )->execute( $task, static function ( $step, bool $restored = false ) use (
+            $identity, $policy, $journal, $send, $elapsed, &$current, &$started
+        ) {
             $message = $identity + compact( 'step', 'restored' );
+            if ( $current !== $step ) {
+                $message += $elapsed();
+                $current = $step;
+                $started = hrtime( true );
+            }
             if ( $journal ) {
                 $journal->record( $message );
             } elseif ( empty( $send( $policy, $message )['accepted'] ) ) {
@@ -137,6 +150,7 @@ function runSite( array $policy, ?Closure $send = null ): void {
         $result = [ 'error' => $error instanceof RuntimeException && strlen( $error->getMessage() ) <= 240
             ? $error->getMessage() : 'Patikrinkite serverio vykdytojo konfigūraciją.' ];
     }
+    $result += $elapsed();
     if ( $journal ) {
         $journal->record( $identity + $result );
     } else {
