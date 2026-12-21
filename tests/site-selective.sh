@@ -65,6 +65,42 @@ file_put_contents( '../source/composer.json', '{"name":"test/example"}' );
 shell_exec( 'git -C ../source commit -qam composer' );
 $deploy( [ 'composer' ] );
 $deploy( [] );
+file_put_contents( '../source/agent-workflows.json', '{"build":{"onChange":["**/*.vue"]},"services":[{"name":"queue.service"}]}' );
+shell_exec( 'cd ../source && git add . && git commit -qm rules' );
+$rev = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );
+$task = $policy + [ 'workflow' => 'deploy', 'locks' => [], 'base' => $rev, 'revision' => $rev, 'optional_report' => true, 'choices' => true ];
+$plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+if ( $plan['steps'] !== [ 'checkout', 'migrations', 'service:queue.service' ] || $plan['options']['build']['enabled'] ) {
+    throw new Exception( 'Expected target revision rules' );
+}
+$manual = [ 'stage' => 'deploying', 'selection' => [ 'build', 'report' ], 'steps' => [ 'checkout', 'build', 'report' ] ];
+$calls = file_get_contents( '../calls' );
+$site->execute( $manual + $task + $plan, static function () {} );
+if ( file_get_contents( '../calls' ) !== $calls . "npm --ignore-scripts\n" ) throw new Exception( 'Manual steps ignored' );
+$plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+if ( $plan['steps'] !== [ 'checkout', 'migrations' ] ) throw new Exception( 'Service should be skipped on unchanged revision' );
+try {
+    $site->execute( [ 'selection' => [ 'service:unknown.service' ] ] + $manual + $task + $plan, static function () {} );
+    throw new Exception( 'Unexpected service accepted' );
+} catch ( RuntimeException $error ) {
+    if ( !str_contains( $error->getMessage(), 'neleistinas' ) ) throw $error;
+}
+shell_exec( 'cd ../source && echo changed-again > index.vue && git commit -qam vue' );
+$task['base'] = $task['revision'] = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );
+$plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+touch( '../fail' );
+try {
+    $site->execute( $manual + $task + $plan, static function () {} );
+    throw new Exception( 'Expected failed build' );
+} catch ( RuntimeException $error ) {
+    if ( !str_contains( $error->getMessage(), 'build' ) ) throw $error;
+}
+unlink( '../fail' );
+$plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+if ( $plan['steps'] !== [ 'checkout', 'build', 'migrations' ] ) throw new Exception( 'Lost failed conditional build' );
+$site->execute( $manual + $task + $plan, static function () {} );
+$plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+if ( $plan['options']['build']['enabled'] ) throw new Exception( 'Pending build flag not cleared' );
 echo "Selective installs OK\n";
 PHP
 

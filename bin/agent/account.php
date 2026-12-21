@@ -73,7 +73,7 @@ function accountProject( array $config, array $project, array &$status ): ?array
     }
     $status['problem'] = null;
     return $work + [
-        'ssh' => $ssh, 'url' => $config['dashboard'] . '/api/worker/site?id=' . $id, 'path' => $path, 'token' => $config['token'],
+        'project' => $id, 'ssh' => $ssh, 'url' => $config['dashboard'] . '/api/worker/site?id=' . $id, 'path' => $path, 'token' => $config['token'],
         'repo' => $repo, 'source' => $source, 'vcs' => $project['vcs'], 'branch' => $branch,
         'allow' => $local['allow'] ?? $config['allow'], 'defaults' => $local['defaults'] ?? [],
         'workflows' => $config['workflows'],

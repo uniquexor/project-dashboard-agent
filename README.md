@@ -79,11 +79,43 @@ Dashboard’as užsako naktines ataskaitas 03–04 val. savo laiku ir po priklau
 
 ### Projekto diegimo nustatymai
 
-Tikslinėje revizijoje projekto šaknyje galima laikyti `agent-workflows.json`. Jis visiškai pakeičia serverio projekto `defaults`. Visi trys laukai neprivalomi, jų reikšmės turi būti loginės.
+Tikslinėje revizijoje projekto šaknyje galima laikyti `agent-workflows.json`. Jis visiškai pakeičia serverio projekto `defaults`. Visi laukai neprivalomi. Pavyzdys
 
 ```json
-{ "build": true, "migrations": true, "cache": false }
+{
+    "build": { "onChange": ["assets/vue/**", "vite.config.js", "package.json", "package-lock.json"] },
+    "migrations": true,
+    "cache": { "auto": false },
+    "services": [
+        { "name": "example-queue.service", "label": "Užduočių eilė", "onChange": ["**/*.php", "composer.lock"] },
+        { "name": "example-worker.service" }
+    ]
+}
 ```
+
+`true` įtraukia žingsnį į kiekvieną jam tinkamą planą, `false` jį išjungia. Su `{"auto":false}` žingsnį galima pasirinkti tik rankiniu būdu. `onChange` tikrina bent vieną santykinį Git arba SVN kelią, įskaitant ištrintus failus, planuojamus ir atkuriamus lock failus. `*` ir `?` veikia viename kelio komponente, atskiras `**` atitinka nulį arba daugiau katalogų. Iki 64 šablonų vienam veiksmui. Jei migracijos gali ateiti iš paketų, atsižvelkite ir į jų lock failus arba palikite `true`.
+
+Galima nurodyti iki 16 konkrečių .service vardų. Be `onChange` servisas perkraunamas pasikeitus failams arba diegiant paketus. Vien priklausomybių atnaujinimas be projekto diegimo servisų neperkrauna. Žingsnių eilė yra revizija, būtini paketai, build, migracijos, Yii talpykla, servisai deklaravimo tvarka, versijų ataskaita. Automatiškai ataskaita siunčiama įdiegus paketus. Plano peržiūroje galima pakeisti neprivalomus veiksmus, įskaitant ataskaitą. Grupinis diegimas naudoja automatines taisykles. Neužbaigtus sąlyginius veiksmus agentas vėl pasiūlo kitame plane. Rankiniu būdu išjungtą automatiką reikia pakartoti rankiniu būdu.
+
+#### Vienkartinis servisų perkrovimo įjungimas serveryje
+
+Pirmiausia atnaujinkite suvestinę ir paskyrų agentus per Git, kol nevyksta užduotys. Vykdytojo kodas, kelio katalogai ir systemd failai turi priklausyti root ir būti apsaugoti nuo kitų naudotojų rašymo. Naudokite atskirą `/opt/project-dashboard-agent` saugyklą. Administratoriaus komandos po `git pull --ff-only`
+
+```sh
+cd /opt/project-dashboard-agent
+install -m 0644 bin/agent/project-dashboard-restart.socket bin/agent/project-dashboard-restart@.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now project-dashboard-restart.socket
+systemctl restart project-dashboard@demo
+```
+
+Vietoje demo nurodykite paskyrą. Atnaujinę agentą perkraukite kiekvieną jo paskyrą. Jei servisų perkrovimo nereikia, lizdo diegti nereikia. Jį išjungia `systemctl disable --now project-dashboard-restart.socket`. Vykdytojui palikite `NoNewPrivileges=yes`.
+
+Lizdas priima vietines užklausas. Pagal Linux SO_PEERCRED nustatoma paskyra ir skaitomas jos root valdomas `/etc/project-dashboard/<paskyra>.json`. Prieš keičiant serverio reviziją tikrinami visi pasirinkti servisai. Prieš kiekvieną perkrovimą pagalbinė programa per HTTPS vieną kartą gauna leidimą konkrečiam vykdomam patvirtinto plano žingsniui. Tikrinami projekto ID, serveris, paskyra, kelias, užduotis ir serviso vardas. Net autonominiam diegimui šiuo metu būtinas ryšys su suvestine. Nepavykus patikrai diegimas sustoja. Anksčiau įrašyti pakeitimai lieka.
+
+Leidžiamas tik tiksliai sutampantis `WorkingDirectory`, priklausantis vykdytojo paskyrai, ir `User` lygus tai paskyrai arba www-data. Serviso failas turi būti `/etc/systemd/system/<vardas>.service`, įkeltas be papildomų drop-in failų, nuorodų, RootDirectory ar RootImage. Root servisai, alias ir šablonai neleidžiami. Po restart tikrinama is-active būsena. Projektui skirkite atskirą katalogą. Viena Linux paskyra nesukuria saugumo izoliacijos tarp jos vykdomų projektų. Administratoriui lieka atsakomybė patikrinti paties systemd vieneto privilegijas ir priklausomybes.
+
+#### Numatytieji veiksmai ir patikros
 
 Diegiant su priklausomybių atnaujinimu arba be jo, migracijos pagal nutylėjimą vykdomos, jei projekto `allow` sąraše yra `migrations`. Atskiro failo tam nereikia. Jei leidimo nėra, agentas praleidžia migracijas, o aiškiai nurodžius `"migrations": true` atmeta planą.
 
@@ -93,7 +125,7 @@ Prieš patvirtinimą ir diegimą Git vykdytojas tikrina vietinius pakeitimus tie
 
 Vykdytojas lygina darbinės kopijos ir tikslinę Git arba SVN revizijas. Composer diegimą lemia composer.json ir composer.lock, npm diegimą – package.json, package-lock.json, npm-shrinkwrap.json ir .npmrc projekto šaknyje. Vykdytojas taip pat įtraukia suplanuotus ir atkuriamus lock failus. Jei nėra vendor/composer/installed.json arba node_modules, diegiamos atitinkamos priklausomybės. Kad po nepavykusio diegimo būtų galima pakartoti tik nebaigtus žingsnius, prieš revizijos keitimą vykdytojas privačiame projekto kopijų kataloge sukuria pending-composer arba pending-npm katalogus. Po kiekvieno sėkmingo žingsnio jo žymą pašalina.
 
-Visuose trijuose scenarijuose net ir praleidus npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
+Jei build taisyklė nenurodyta, visuose trijuose scenarijuose net ir praleidus npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
 
 Vykdytojas tikrina vietinius leidimus prieš patvirtinimą ir prieš diegimą. Automatiškai nustatomi Composer ir npm pagal sekamus manifestus ir lock failus. Diegiama su išjungtais Composer papildiniais bei skriptais ir npm install skriptais. Build vykdo npm run build, migrations vykdo Yii migrate be interaktyvaus patvirtinimo, cache vykdo Yii cache/flush-all. Paprastas atnaujinimas praleidžia migracijas. Nežinomi laukai ir komandų eilutės atmetami. Build ir Yii gali vykdyti repozitorijos kodą, todėl tvirtinkite tik patikimas revizijas. Neduokite svetainei root ar Docker prieigos.
 

@@ -62,4 +62,34 @@
         } catch ( RuntimeException ) {
         }
     }
+    $rules = [];
+    $json = '{"build":{"onChange":["assets/**","*.js"]},"migrations":{"auto":false},"cache":false,
+        "services":[{"name":"queue.service","label":"Queue","onChange":["**/*.php"]},{"name":"ws.service"}]}';
+    SiteWorkflow::steps( $json, $files, $all, 'deploy', $package, $rules );
+    foreach ( [
+        [ [], false, [] ],
+        [ [], true, [ 'service:ws.service' ] ],
+        [ [ 'assets/vue/main.js', 'src/jobs/worker.php' ], false, [ 'build', 'service:queue.service', 'service:ws.service' ] ],
+        [ [ 'file.php', 'deep/main.js' ], false, [ 'service:queue.service', 'service:ws.service' ] ],
+        [ [ 'vite.config.js' ], false, [ 'build', 'service:ws.service' ] ],
+    ] as [ $paths, $installed, $expected ] ) {
+        $options = SiteWorkflow::options( $rules, $paths, $installed );
+        if ( array_keys( array_filter( $options, static fn( $rule ) => $rule['enabled'] ) ) !== $expected
+            || !isset( $options['migrations'] ) || isset( $options['cache'] ) ) {
+            throw new Exception( 'Incorrect conditional steps' );
+        }
+    }
+    SiteWorkflow::steps( $json, $files, $all, 'update', $package, $rules );
+    if ( array_keys( $rules ) !== [ 'build' ] ) {
+        throw new Exception( 'Dependency update included a deployment-only step' );
+    }
+    foreach ( [ '{"build":{"onChange":[]}}', '{"cache":{"onChange":["../file"]}}', '{"build":{"auto":null}}',
+        '{"services":[{"name":"*.service"}]}', '{"services":[{"name":"foo.service","exec":"abc"}]}',
+        '{"services":[{"name":"one.service"},{"name":"one.service"}]}', '{"services":[{"name":"../foo.service"}]}' ] as $json ) {
+        try {
+            SiteWorkflow::steps( $json, $files, $all, 'deploy', $package );
+            throw new Exception( 'Unsafe rule accepted' );
+        } catch ( RuntimeException ) {
+        }
+    }
     echo "Workflow policy OK\n";

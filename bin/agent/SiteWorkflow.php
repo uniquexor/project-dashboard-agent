@@ -57,12 +57,58 @@ final class SiteWorkflow {
             'SVN veiksmas nepavyko. Patikrinkite prieigą ir reviziją.' );
     }
 
-    public static function steps( string $json, array $files, array $allow, string $workflow, ?string $package = null ): array {
+    // Keep glob matching segment-based. Only a complete ** component crosses directories.
+    private static function matches( string $pattern, string $path ): bool {
+
+        $parts = explode( '/', $path );
+        $positions = [ 0 => true ];
+        foreach ( explode( '/', $pattern ) as $part ) {
+            if ( $part === '**' ) {
+                if ( !$positions ) {
+                    return false;
+                }
+                $start = min( array_keys( $positions ) );
+                $positions = array_fill( $start, count( $parts ) + 1 - $start, true );
+                continue;
+            }
+            $next = [];
+            foreach ( $positions as $i => $_ ) {
+                if ( isset( $parts[$i] ) && fnmatch( $part, $parts[$i], FNM_NOESCAPE ) ) {
+                    $next[$i + 1] = true;
+                }
+            }
+            $positions = $next;
+        }
+        return isset( $positions[count( $parts )] );
+    }
+
+    private static function rule( mixed $rule, bool $service ): array {
+
+        if ( !$service && is_bool( $rule ) ) {
+            return [ 'auto' => $rule ];
+        }
+        $keys = $service ? [ 'name', 'label', 'auto', 'onChange' ] : [ 'auto', 'onChange' ];
+        if ( !$rule instanceof stdClass || !(array) $rule || array_diff( array_keys( (array) $rule ), $keys )
+            || ( property_exists( $rule, 'auto' ) && !is_bool( $rule->auto ) )
+            || ( property_exists( $rule, 'onChange' ) && ( !is_array( $rule->onChange ) || !$rule->onChange || count( $rule->onChange ) > 64 ) ) ) {
+            throw new RuntimeException( 'Netinkama agent-workflows.json taisyklė.' );
+        }
+        foreach ( $rule->onChange ?? [] as $pattern ) {
+            if ( !is_string( $pattern ) || !preg_match( '~^[^/\\\\\x00-\x1f][^\\\\\x00-\x1f]{0,255}$~D', $pattern )
+                || array_intersect( explode( '/', $pattern ), [ '', '.', '..' ] ) ) {
+                throw new RuntimeException( 'Netinkamas onChange kelias.' );
+            }
+        }
+        return (array) $rule + [ 'auto' => true ];
+    }
+
+    public static function steps( string $json, array $files, array $allow, string $workflow, ?string $package = null, array &$rules = [] ): array {
 
         $config = json_decode( $json );
         if ( !$config instanceof stdClass || strlen( $json ) > 16384
-            || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache' ] ) ) {
-            throw new RuntimeException( 'Netinkamas agent-workflows.json. Galimi tik build, migrations ir cache.' );
+            || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache', 'services' ] )
+            || ( property_exists( $config, 'services' ) && ( !is_array( $config->services ) || count( $config->services ) > 16 ) ) ) {
+            throw new RuntimeException( 'Netinkamas agent-workflows.json. Galimi tik build, migrations, cache ir services.' );
         }
         $steps = [ 'checkout' ];
         foreach ( [ 'composer' => [ 'composer.json', 'composer.lock' ], 'npm' => [ 'package.json', 'package-lock.json' ] ] as $step => [ $manifest, $lock ] ) {
@@ -82,20 +128,36 @@ final class SiteWorkflow {
             $hasBuild = is_string( $script ) && trim( $script ) !== '';
             if ( !property_exists( $config, 'build' ) ) {
                 $config->build = $hasBuild;
-            } elseif ( $config->build === true && !$hasBuild ) {
+            } elseif ( $config->build !== false && !$hasBuild ) {
                 throw new RuntimeException( 'Įjungtas build, bet package.json nėra scripts.build.' );
             }
         }
         if ( !property_exists( $config, 'migrations' ) ) {
             $config->migrations = in_array( 'migrations', $allow, true );
         }
+        $rules = [];
         foreach ( [ 'build', 'migrations', 'cache' ] as $step ) {
-            if ( property_exists( $config, $step ) && !is_bool( $config->$step ) ) {
-                throw new RuntimeException( "Laukas $step turi būti true arba false." );
+            if ( property_exists( $config, $step ) && $config->$step !== false ) {
+                $rule = self::rule( $config->$step, false );
+                if ( $workflow !== 'update' || $step !== 'migrations' ) {
+                    $rules[$step] = $rule;
+                    $steps[] = $step;
+                }
             }
-            if ( !empty( $config->$step ) && !( $workflow === 'update' && $step === 'migrations' ) ) {
-                $steps[] = $step;
+        }
+        foreach ( $config->services ?? [] as $service ) {
+            $rule = self::rule( $service, true );
+            $name = $rule['name'] ?? null;
+            if ( !is_string( $name ) || !preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,118}\.service$/D', $name )
+                || isset( $rules["service:$name"] ) || ( array_key_exists( 'label', $rule )
+                    && ( !is_string( $rule['label'] ) || strlen( $rule['label'] ) > 100 ) ) ) {
+                throw new RuntimeException( 'Netinkamas arba pasikartojantis serviso pavadinimas.' );
             }
+            $rules["service:$name"] = $rule;
+        }
+        if ( $workflow === 'update' ) {
+            // Dependency-only jobs never restart services or run migrations.
+            $rules = array_intersect_key( $rules, array_flip( $steps ) );
         }
         if ( in_array( 'build', $steps, true ) && !in_array( 'npm', $steps, true ) ) {
             throw new RuntimeException( 'Build reikia npm projekto.' );
@@ -105,6 +167,55 @@ final class SiteWorkflow {
             throw new RuntimeException( 'Serveris neleidžia veiksmų: ' . implode( ', ', $blocked ) );
         }
         return $steps;
+    }
+
+    public static function options( array $rules, array $changed, bool $installed ): array {
+
+        $options = [];
+        foreach ( $rules as $step => $rule ) {
+            $enabled = $rule['auto'];
+            $reason = $enabled ? 'Kiekvieną kartą' : 'Tik rankiniu būdu';
+            if ( $enabled && isset( $rule['onChange'] ) ) {
+                $enabled = false;
+                $reason = 'Susiję failai nepasikeitė';
+                foreach ( $rule['onChange'] as $pattern ) {
+                    foreach ( $changed as $path ) {
+                        if ( self::matches( $pattern, (string) $path ) ) {
+                            $enabled = true;
+                            $reason = 'Atitiko ' . $pattern;
+                            break 2;
+                        }
+                    }
+                }
+            } elseif ( $enabled && isset( $rule['name'] ) ) {
+                $enabled = $changed || $installed;
+                $reason = $enabled ? 'Keičiasi kodas arba paketai' : 'Pakeitimų nėra';
+            }
+            $label = $rule['label'] ?? '';
+            $options[$step] = compact( 'enabled', 'reason', 'label' );
+        }
+        return $options;
+    }
+
+    private function service( string $name, int $job, bool $restart ): void {
+
+        $socket = @stream_socket_client( 'unix:///run/project-dashboard-restart.sock', $errno, $error, 3 );
+        if ( !$socket ) {
+            throw new RuntimeException( 'Neveikia project-dashboard-restart.socket. Įdiekite servisų perkrovimo įrankį.' );
+        }
+        stream_set_timeout( $socket, 135 );
+        $project = $this->policy['project'] ?? 0;
+        $path = getcwd();
+        fwrite( $socket, json_encode( compact( 'project', 'job', 'path', 'name', 'restart' ), JSON_THROW_ON_ERROR ) . "\n" );
+        $result = fgets( $socket, 64 );
+        fclose( $socket );
+        if ( $result !== "ok\n" ) {
+            throw new RuntimeException( "Servisas $name. " . match ( trim( (string) $result ) ) {
+                'policy' => 'Patikrinkite WorkingDirectory, User ir systemd failo teises.',
+                'approval' => 'Nepavyko patvirtinti užduoties suvestinėje.',
+                default => 'Nepavyko patikrinti arba perkrauti serviso.',
+            } );
+        }
     }
 
     private function inspectGit( array $task ): array {
@@ -351,8 +462,15 @@ final class SiteWorkflow {
         if ( $from === $revision ) {
             return [];
         }
-        $summary = $this->svn( 'diff', '--summarize', '--depth', 'files', '-r', "$from:$revision", $this->policy['repo'] );
-        return array_map( 'basename', explode( "\n", $summary ) );
+        $summary = $this->svn( 'diff', '--summarize', '-r', "$from:$revision", $this->policy['repo'] );
+        $paths = [];
+        foreach ( array_filter( explode( "\n", $summary ), 'strlen' ) as $line ) {
+            $url = trim( substr( $line, 8 ) );
+            if ( str_starts_with( $url, $this->policy['repo'] . '/' ) ) {
+                $paths[] = rawurldecode( substr( $url, strlen( $this->policy['repo'] ) + 1 ) );
+            }
+        }
+        return $paths;
     }
 
     private function selectInstalls( array $steps, array $task, array $changed, array $restore ): array {
@@ -459,13 +577,32 @@ final class SiteWorkflow {
             throw new RuntimeException( 'Serverio revizija skiriasi. Rinkitės „Diegti su atnaujinimu“.' );
         }
         $package = in_array( 'package.json', $files, true ) ? $this->revisionFile( $task, 'package.json', 4194304 ) : null;
+        $rules = [];
         $steps = self::steps( $json ?? json_encode( (object) ( $this->policy['defaults'] ?? [] ) ), $files,
-            $this->policy['allow'], $task['workflow'], $package );
+            $this->policy['allow'], $task['workflow'], $package, $rules );
         $allowRestore = ( $task['restore_lock_files'] ?? false ) === true;
         [ $restore, $changed ] = $git
             ? $this->checkLocalFiles( $from, $task['revision'], $steps, $allowRestore )
             : [ [], $this->svnChanges( $from, $task['revision'] ) ];
         $steps = $this->selectInstalls( $steps, $task, $changed, $restore );
+        $installed = (bool) array_intersect( $steps, [ 'composer', 'npm' ] );
+        $options = self::options( $rules, array_unique( array_merge( $changed, $task['locks'], array_keys( $restore ) ) ), $installed );
+        foreach ( $rules as $key => $rule ) {
+            if ( $rule['auto'] && ( isset( $rule['onChange'] ) || isset( $rule['name'] ) )
+                && is_dir( $this->deploymentDirectory( false ) . '/pending-' . $key ) ) {
+                $options[$key]['enabled'] = true;
+                $options[$key]['reason'] = 'Ankstesnis diegimas nebaigtas';
+            }
+        }
+        $options['report'] = [ 'enabled' => in_array( 'report', $steps, true ), 'label' => '',
+            'reason' => $installed ? 'Diegiami paketai' : 'Paketai nediegiami' ];
+        $selected = $task['selection'] ?? array_keys( array_filter( $options, static fn( $option ) => $option['enabled'] ) );
+        if ( !is_array( $selected ) || !array_is_list( $selected ) || count( $selected ) !== count( array_filter( $selected, 'is_string' ) )
+            || array_diff( $selected, array_keys( $options ) ) ) {
+            throw new RuntimeException( 'Pasirinktas neleistinas veiksmas.' );
+        }
+        $steps = array_merge( array_values( array_intersect( $steps, [ 'checkout', 'composer', 'npm' ] ) ),
+            array_values( array_intersect( array_keys( $options ), $selected ) ) );
         if ( in_array( 'composer', $steps, true ) ) {
             $this->checkComposer( $task );
         }
@@ -488,13 +625,18 @@ final class SiteWorkflow {
             }
         }
         if ( $task['stage'] === 'inspecting' ) {
-            return compact( 'from', 'steps', 'restore' );
+            return compact( 'from', 'steps', 'restore' ) + ( !empty( $task['choices'] ) ? compact( 'options' ) : [] );
         }
         if ( $task['stage'] !== 'deploying' || $steps !== $task['steps'] || $from !== $task['from']
             || $restore !== ( $task['restore'] ?? [] ) ) {
             throw new RuntimeException( 'Nuo patvirtinimo pasikeitė serveris arba veiksmai.' );
         }
         $rev = $task['revision'];
+        foreach ( $steps as $step ) {
+            if ( str_starts_with( $step, 'service:' ) ) {
+                $this->service( substr( $step, 8 ), $task['job'], false );
+            }
+        }
         $pending = [];
         foreach ( $steps as $step ) {
             if ( $step === 'report' ) {
@@ -502,13 +644,17 @@ final class SiteWorkflow {
             }
             $progress( $step );
             if ( $step === 'checkout' ) {
-                // A failed install may leave HEAD at the target revision. Keep a per-manager retry marker.
-                foreach ( array_intersect( $steps, [ 'composer', 'npm' ] ) as $manager ) {
-                    $path = $this->deploymentDirectory( true ) . '/pending-' . $manager;
-                    if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
-                        throw new RuntimeException( 'Nepavyko pažymėti nebaigto paketų diegimo.' );
+                // HEAD can advance before conditional actions finish. Retry only unfinished actions.
+                foreach ( $steps as $action ) {
+                    if ( !in_array( $action, [ 'composer', 'npm' ], true ) && !isset( $rules[$action]['onChange'] )
+                        && !isset( $rules[$action]['name'] ) ) {
+                        continue;
                     }
-                    $pending[$manager] = $path;
+                    $path = $this->deploymentDirectory( true ) . '/pending-' . $action;
+                    if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
+                        throw new RuntimeException( 'Nepavyko pažymėti nebaigto veiksmo.' );
+                    }
+                    $pending[$action] = $path;
                 }
                 if ( $git ) {
                     if ( $restore ) {
@@ -533,24 +679,33 @@ final class SiteWorkflow {
                 }
                 continue;
             }
-            $args = match ( $step ) {
-                'composer' => [ 'composer', 'install', '--no-interaction', '--no-progress', '--no-plugins', '--no-scripts' ],
-                'npm' => [ 'npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund' ],
-                'build' => [ 'npm', '--ignore-scripts', 'run', 'build' ],
-                'migrations' => [ PHP_BINARY, 'yii', 'migrate', '--interactive=0' ],
-                'cache' => [ PHP_BINARY, 'yii', 'cache/flush-all', '--interactive=0' ],
-            };
-            $outputs = match ( $step ) {
-                'composer' => [ 'vendor' ],
-                'build' => [ 'assets/vue/dist', 'www/vue/dist' ],
-                default => [],
-            };
-            $this->runStep( $step, $args, $outputs );
+            if ( str_starts_with( $step, 'service:' ) ) {
+                $this->service( substr( $step, 8 ), $task['job'], true );
+            } else {
+                $this->executeCommand( $step );
+            }
             if ( isset( $pending[$step] ) && !@rmdir( $pending[$step] ) ) {
-                throw new RuntimeException( 'Nepavyko patvirtinti paketų diegimo pabaigos.' );
+                throw new RuntimeException( 'Nepavyko patvirtinti veiksmo pabaigos.' );
             }
         }
         return [ 'installed' => $rev ];
+    }
+
+    private function executeCommand( string $step ): void {
+
+        $args = match ( $step ) {
+            'composer' => [ 'composer', 'install', '--no-interaction', '--no-progress', '--no-plugins', '--no-scripts' ],
+            'npm' => [ 'npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund' ],
+            'build' => [ 'npm', '--ignore-scripts', 'run', 'build' ],
+            'migrations' => [ PHP_BINARY, 'yii', 'migrate', '--interactive=0' ],
+            'cache' => [ PHP_BINARY, 'yii', 'cache/flush-all', '--interactive=0' ],
+        };
+        $outputs = match ( $step ) {
+            'composer' => [ 'vendor' ],
+            'build' => [ 'assets/vue/dist', 'www/vue/dist' ],
+            default => [],
+        };
+        $this->runStep( $step, $args, $outputs );
     }
 
     private function gitAccess( string $from, string $rev, array $locks = [] ): void {

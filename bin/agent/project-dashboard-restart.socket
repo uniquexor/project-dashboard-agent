@@ -1,0 +1,11 @@
+[Unit]
+Description=Project Dashboard service restart requests
+
+[Socket]
+ListenStream=/run/project-dashboard-restart.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target
