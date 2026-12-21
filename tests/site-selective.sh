@@ -77,6 +77,9 @@ $manual = [ 'stage' => 'deploying', 'selection' => [ 'build', 'report' ], 'steps
 $calls = file_get_contents( '../calls' );
 $site->execute( $manual + $task + $plan, static function () {} );
 if ( file_get_contents( '../calls' ) !== $calls . "npm --ignore-scripts\n" ) throw new Exception( 'Manual steps ignored' );
+if ( SiteWorkflow::available( $policy['allow'], [] ) !== [ 'build', 'migrations', 'service:queue.service' ] ) {
+    throw new Exception( 'Missing actions before launch' );
+}
 $plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
 if ( $plan['steps'] !== [ 'checkout', 'migrations' ] ) throw new Exception( 'Service should be skipped on unchanged revision' );
 try {

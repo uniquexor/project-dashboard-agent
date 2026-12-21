@@ -72,6 +72,7 @@ function accountProject( array $config, array $project, array &$status ): ?array
         $source = "git@github.com:$github.git";
     }
     $status['problem'] = null;
+    $status['actions'] = SiteWorkflow::available( $local['allow'] ?? $config['allow'], $local['defaults'] ?? [] );
     return $work + [
         'project' => $id, 'ssh' => $ssh, 'url' => $config['dashboard'] . '/api/worker/site?id=' . $id, 'path' => $path, 'token' => $config['token'],
         'repo' => $repo, 'source' => $source, 'vcs' => $project['vcs'], 'branch' => $branch,

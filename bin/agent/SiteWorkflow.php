@@ -169,6 +169,37 @@ final class SiteWorkflow {
         return $steps;
     }
 
+    // Advisory only. Deployment always rebuilds the plan from the target revision.
+    public static function available( array $allow, array $defaults ): ?array {
+
+        $files = [];
+        $contents = [];
+        foreach ( [ 'composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'agent-workflows.json' ] as $file ) {
+            if ( is_link( $file ) ) {
+                return null;
+            }
+            if ( is_file( $file ) ) {
+                $files[] = $file;
+                if ( $file === 'package.json' || $file === 'agent-workflows.json' ) {
+                    $limit = $file === 'package.json' ? 4194304 : 16384;
+                    $value = @file_get_contents( $file, false, null, 0, $limit + 1 );
+                    if ( $value === false || strlen( $value ) > $limit ) {
+                        return null;
+                    }
+                    $contents[$file] = $value;
+                }
+            }
+        }
+        try {
+            $rules = [];
+            self::steps( $contents['agent-workflows.json'] ?? json_encode( (object) $defaults ), $files,
+                $allow, 'deploy', $contents['package.json'] ?? null, $rules );
+            return array_keys( $rules );
+        } catch ( RuntimeException ) {
+            return null;
+        }
+    }
+
     public static function options( array $rules, array $changed, bool $installed ): array {
 
         $options = [];
@@ -580,9 +611,13 @@ final class SiteWorkflow {
         $rules = [];
         $steps = self::steps( $json ?? json_encode( (object) ( $this->policy['defaults'] ?? [] ) ), $files,
             $this->policy['allow'], $task['workflow'], $package, $rules );
+        // Keep the advertised options intact while checking only the build outputs we intend to modify.
+        $inspectBuild = $task['stage'] === 'inspecting' ? ( $task['inspect_build'] ?? null )
+            : ( isset( $task['selection'] ) && is_array( $task['selection'] ) ? in_array( 'build', $task['selection'], true ) : null );
+        $protectedSteps = $inspectBuild === false ? array_diff( $steps, [ 'build' ] ) : $steps;
         $allowRestore = ( $task['restore_lock_files'] ?? false ) === true;
         [ $restore, $changed ] = $git
-            ? $this->checkLocalFiles( $from, $task['revision'], $steps, $allowRestore )
+            ? $this->checkLocalFiles( $from, $task['revision'], $protectedSteps, $allowRestore )
             : [ [], $this->svnChanges( $from, $task['revision'] ) ];
         $steps = $this->selectInstalls( $steps, $task, $changed, $restore );
         $installed = (bool) array_intersect( $steps, [ 'composer', 'npm' ] );
@@ -610,6 +645,12 @@ final class SiteWorkflow {
             throw new RuntimeException( 'Diegimo teisės (ACL). Kartu su SiteWorkflow.php įdiekite permissions.py.' );
         }
         $checks = array_intersect( $steps, [ 'composer', 'build' ] );
+        if ( $task['stage'] === 'inspecting' && $inspectBuild !== null && isset( $rules['build'] ) ) {
+            $checks = array_values( array_diff( $checks, [ 'build' ] ) );
+            if ( $inspectBuild ) {
+                $checks[] = 'build';
+            }
+        }
         if ( $checks && is_file( __DIR__ . '/permissions.py' ) ) {
             $problem = $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--preflight', ...$checks ],
                 'Nepavyko patikrinti diegimo teisių (ACL).' );
