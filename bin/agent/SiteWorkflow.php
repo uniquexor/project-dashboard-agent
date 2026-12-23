@@ -249,17 +249,30 @@ final class SiteWorkflow {
         }
     }
 
-    private function inspectGit( array $task ): array {
+    private function inspectGit( array &$task, bool $continuation ): array {
 
         $ref = 'refs/heads/' . $this->policy['branch'];
-        $rev = $task['revision'];
-        $base = $task['base'];
         if ( $this->git( 'rev-parse', '--show-toplevel' ) !== getcwd() || $this->git( 'symbolic-ref', 'HEAD' ) !== $ref ) {
             throw new RuntimeException( 'Netinkama serverio Git šaka arba katalogas.' );
         }
         $from = $this->git( 'rev-parse', 'HEAD' );
-        $this->git( 'fetch', '--no-tags', '--no-recurse-submodules', '--', $this->policy['source'] ?? $this->policy['repo'], $ref );
-        if ( $this->git( 'rev-parse', 'FETCH_HEAD' ) !== $rev ) {
+        $source = $this->policy['source'] ?? $this->policy['repo'];
+        if ( $continuation ) {
+            // The same worker just fetched this commit. Check the remote ref without downloading it again.
+            $head = $this->git( 'ls-remote', '--exit-code', '--refs', '--', $source, $ref );
+            if ( $head !== $task['revision'] . "\t" . $ref ) {
+                throw new RuntimeException( 'Pasikeitė šakos revizija. Paruoškite planą iš naujo.' );
+            }
+        } else {
+            $this->git( 'fetch', '--no-tags', '--no-recurse-submodules', '--', $source, $ref );
+        }
+        $fetched = $this->git( 'rev-parse', '--verify', 'FETCH_HEAD^{commit}' );
+        if ( !empty( $task['direct'] ) ) {
+            $task['base'] = $task['revision'] = $fetched;
+        }
+        $rev = $task['revision'];
+        $base = $task['base'];
+        if ( $fetched !== $rev ) {
             throw new RuntimeException( 'Pasikeitė šakos revizija. Paruoškite planą iš naujo.' );
         }
         try {
@@ -451,15 +464,19 @@ final class SiteWorkflow {
         }
     }
 
-    private function inspectSvn( array $task ): array {
+    private function inspectSvn( array &$task ): array {
 
         $repo = $this->policy['repo'];
-        $rev = $task['revision'];
         if ( $this->svn( 'info', '--show-item', 'url' ) !== $repo || $this->svn( 'status', '--quiet', '--ignore-externals' ) !== '' ) {
             throw new RuntimeException( 'SVN katalogas neatitinka projekto arba turi vietinių pakeitimų.' );
         }
         $from = $this->run( [ 'svnversion', '.' ], 'Nepavyko nustatyti SVN revizijos.' );
-        if ( !ctype_digit( $from ) || (int) $from > (int) $rev || $this->svn( 'info', '--show-item', 'revision', '-r', 'HEAD', $repo ) !== $rev ) {
+        $head = $this->svn( 'info', '--show-item', 'revision', '-r', 'HEAD', $repo );
+        if ( !empty( $task['direct'] ) && preg_match( '/^[1-9][0-9]{0,15}$/D', $head ) ) {
+            $task['base'] = $task['revision'] = $head;
+        }
+        $rev = $task['revision'];
+        if ( !ctype_digit( $from ) || (int) $from > (int) $rev || $head !== $rev ) {
             throw new RuntimeException( 'SVN revizija pasikeitė arba darbinė kopija mišri.' );
         }
         if ( $rev !== $task['base'] ) {
@@ -586,7 +603,7 @@ final class SiteWorkflow {
         }
     }
 
-    public function execute( array $task, callable $progress ): array {
+    public function execute( array $task, callable $progress, bool $continuation = false ): array {
 
         foreach ( [ 'repo', 'branch', 'vcs' ] as $key ) {
             if ( $this->policy[$key] !== $task[$key] ) {
@@ -594,7 +611,12 @@ final class SiteWorkflow {
             }
         }
         $git = $task['vcs'] === 'git';
-        foreach ( [ $task['base'], $task['revision'] ] as $revision ) {
+        $direct = !empty( $task['direct'] );
+        if ( $direct && ( $task['stage'] !== 'inspecting' || $task['workflow'] !== 'deploy' || $task['locks'] !== []
+            || isset( $task['base'] ) || isset( $task['revision'] ) ) ) {
+            throw new RuntimeException( 'Netinkama tiesioginio diegimo užduotis.' );
+        }
+        foreach ( $direct ? [] : [ $task['base'], $task['revision'] ] as $revision ) {
             if ( !preg_match( $git ? '/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/D' : '/^[1-9][0-9]{0,15}$/D', $revision ) ) {
                 throw new RuntimeException( 'Netinkama revizija.' );
             }
@@ -603,7 +625,7 @@ final class SiteWorkflow {
             || array_diff( $task['locks'], [ 'composer.lock', 'package-lock.json' ] ) ) {
             throw new RuntimeException( 'Serveris neleidžia scenarijaus.' );
         }
-        [ $from, $files, $json ] = $git ? $this->inspectGit( $task ) : $this->inspectSvn( $task );
+        [ $from, $files, $json ] = $git ? $this->inspectGit( $task, $continuation ) : $this->inspectSvn( $task );
         if ( $task['workflow'] === 'update' && $from !== $task['base'] ) {
             throw new RuntimeException( 'Serverio revizija skiriasi. Rinkitės „Diegti su atnaujinimu“.' );
         }
@@ -673,7 +695,7 @@ final class SiteWorkflow {
             }
         }
         if ( $task['stage'] === 'inspecting' ) {
-            return compact( 'from', 'steps', 'restore' ) + ( !empty( $task['choices'] ) ? compact( 'options' ) : [] );
+            return ( $direct ? [ 'base' => $task['base'] ] : [] ) + compact( 'from', 'steps', 'restore' ) + ( !empty( $task['choices'] ) ? compact( 'options' ) : [] );
         }
         if ( $task['stage'] !== 'deploying' || $steps !== $task['steps'] || $from !== $task['from']
             || $restore !== ( $task['restore'] ?? [] ) ) {

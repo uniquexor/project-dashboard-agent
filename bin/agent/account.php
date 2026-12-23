@@ -117,6 +117,7 @@ putenv( 'GIT_TERMINAL_PROMPT=0' );
 $daemon = ( $argv[2] ?? '' ) === 'serve';
 $client = [ 'url' => $config['dashboard'] . '/api/worker/account', 'token' => $config['token'] ];
 $status = $running = $cache = [];
+$delay = 4;
 do {
     try {
         foreach ( $running as $id => $pid ) {
@@ -124,9 +125,11 @@ do {
                 unset( $running[$id] );
             }
         }
-        $projects = sendSite( $client, [ 'status' => $status, 'component' => [
-            'version' => '1.0.0', 'protocol' => 2, 'capabilities' => [ 'deploy', 'report', 'cache.clear' ],
-        ] ] )['projects'];
+        $reply = sendSite( $client, [ 'status' => $status, 'component' => [
+            'version' => '1.1.0', 'protocol' => 2, 'capabilities' => [ 'deploy', 'deploy.direct', 'report', 'cache.clear' ],
+        ] ] );
+        $projects = $reply['projects'];
+        $active = !empty( $reply['active'] ) || $running;
         $status = [];
         foreach ( $projects as $project ) {
             $id = (int) $project['id'];
@@ -147,6 +150,7 @@ do {
             }
             $deploy = $project['run'];
             $requested = $deploy || $project['refresh'];
+            $active = $active || $requested;
             $signature = json_encode( $project );
             if ( !$requested && ( $cache[$id]['expires'] ?? 0 ) > time() && $cache[$id]['signature'] === $signature ) {
                 $status[$id] = $cache[$id]['status'];
@@ -178,16 +182,18 @@ do {
             }
             accountTask( $work, $deploy );
         }
+        $delay = $active ? 1 : min( 4, $delay * 2 );
         if ( !$daemon ) {
             sendSite( $client, [ 'status' => $status ] );
         }
     } catch ( Throwable ) {
+        $delay = min( 30, max( 4, $delay * 2 ) );
         fwrite( STDERR, "Account worker request failed.\n" );
         if ( !$daemon ) {
             exit( 1 );
         }
     }
     if ( $daemon ) {
-        sleep( 12 );
+        sleep( $delay );
     }
 } while ( $daemon );

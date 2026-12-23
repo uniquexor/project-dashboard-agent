@@ -105,16 +105,24 @@ final class SiteProgress {
     }
 }
 
-function runSite( array $policy, ?Closure $send = null ): void {
+function runSite( array $policy, ?Closure $send = null, ?array $resume = null ): void {
 
     $send ??= sendSite(...);
     if ( is_file( SiteProgress::path( $policy ) ) ) {
         ( new SiteProgress( $policy, $send ) )->flush();
         return;
     }
-    $task = $send( $policy, [ 'autonomous_version' => 1 ] )['task'];
+    $request = [ 'autonomous_version' => 1, 'direct_version' => 1 ];
+    if ( $resume ) {
+        $request['continueJob'] = $resume['job'];
+    }
+    $task = $send( $policy, $request )['task'];
     if ( !$task ) {
         return;
+    }
+    if ( $resume && ( $task['stage'] !== 'deploying' || $task['job'] !== $resume['job']
+        || $task['revision'] !== $resume['revision'] || $task['from'] !== $resume['from'] ) ) {
+        throw new SiteRejected( 'Pasikeitė patvirtintas diegimas.' );
     }
     $identity = [ 'job' => $task['job'], 'stage' => $task['stage'] ];
     $journal = null;
@@ -143,7 +151,7 @@ function runSite( array $policy, ?Closure $send = null ): void {
                 throw new SiteRejected( 'Užduotis nebegalioja.' );
             }
             echo $step, PHP_EOL;
-        } );
+        }, $resume !== null );
     } catch ( SiteRejected $error ) {
         throw $error;
     } catch ( Throwable $error ) {
@@ -154,6 +162,12 @@ function runSite( array $policy, ?Closure $send = null ): void {
     if ( $journal ) {
         $journal->record( $identity + $result );
     } else {
-        $send( $policy, $identity + $result );
+        $reply = $send( $policy, $identity + $result );
+        if ( $task['stage'] === 'inspecting' && isset( $result['from'] )
+            && !empty( $reply['accepted'] ) && ( $reply['continue'] ?? false ) === true ) {
+            runSite( $policy, $send, [
+                'job' => $task['job'], 'revision' => $result['base'] ?? $task['revision'], 'from' => $result['from'],
+            ] );
+        }
     }
 }

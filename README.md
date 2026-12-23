@@ -2,6 +2,8 @@
 
 Linux paskyrų agentas vykdo projektų diegimo ir ataskaitų užduotis. Pradinė versija paimta iš project-dashboard (ba30104). Projekto reporteris ir priklausomybių atnaujinimo agentas yra atskiri komponentai.
 
+Nuo 1.1.0 agentas gali diegti projektą be „ProjectBuilder“, kai neatnaujinamos priklausomybės. Automatiškai patvirtintą diegimą jis tęsia iškart, pakartotinai patikrinęs reviziją ir vietinius failus. Vykstant darbams agentas apklausia skydelį kas sekundę, ramybės metu intervalas ilgėja iki 4 sekundžių.
+
 ## Įdiegimas
 
 Administratoriaus teisėmis klonuokite repozitoriją. Konfigūraciją ir privačius raktus laikykite už jos ribų.
