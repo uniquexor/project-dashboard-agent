@@ -5,13 +5,13 @@ final class SiteWorkflow {
 
     public function __construct( private array $policy ) {}
 
-    private function run( array $args, string $error, int $seconds = 90, int $limit = 65536 ): string {
+    private function run( array $args, string $error, int $seconds = 90, int $limit = 65536, ?string $cwd = null ): string {
 
         $log = tmpfile();
         $git = $args[0] === 'git';
         $stderr = $git ? tmpfile() : [ 'file', '/dev/null', 'w' ];
         $process = proc_open( [ 'timeout', '-k', '5', (string) $seconds, ...$args ],
-            [ [ 'file', '/dev/null', 'r' ], $log, $stderr ], $pipes );
+            [ [ 'file', '/dev/null', 'r' ], $log, $stderr ], $pipes, $cwd );
         $code = $process ? proc_close( $process ) : -1;
         if ( $code !== 0 ) {
             if ( $git ) {
@@ -629,6 +629,13 @@ final class SiteWorkflow {
                 $options[$key]['reason'] = 'Ankstesnis diegimas nebaigtas';
             }
         }
+        // Account caches are shared. Never enable cleanup through repository defaults or automatic selection.
+        if ( ( $task['package_cache'] ?? false ) === true ) {
+            if ( array_diff( [ 'npm', 'composer' ], $this->policy['allow'] ) ) {
+                throw new RuntimeException( 'Talpykloms valyti reikia npm ir Composer leidimų.' );
+            }
+            $options['packageCache'] = [ 'enabled' => false, 'label' => '', 'reason' => 'Pasirinkta rankiniu būdu' ];
+        }
         $options['report'] = [ 'enabled' => in_array( 'report', $steps, true ), 'label' => '',
             'reason' => $installed ? 'Diegiami paketai' : 'Paketai nediegiami' ];
         $selected = $task['selection'] ?? array_keys( array_filter( $options, static fn( $option ) => $option['enabled'] ) );
@@ -722,6 +729,8 @@ final class SiteWorkflow {
             }
             if ( str_starts_with( $step, 'service:' ) ) {
                 $this->service( substr( $step, 8 ), $task['job'], true );
+            } elseif ( $step === 'packageCache' ) {
+                $this->clearPackageCaches();
             } else {
                 $this->executeCommand( $step );
             }
@@ -730,6 +739,30 @@ final class SiteWorkflow {
             }
         }
         return [ 'installed' => $rev ];
+    }
+
+    private function clearPackageCaches(): void {
+
+        $home = getenv( 'HOME' );
+        if ( !$home || $home === '/' || realpath( $home ) !== $home ) {
+            throw new RuntimeException( 'Nepavyko nustatyti paskyros namų katalogo.' );
+        }
+        $npm = "$home/.npm";
+        $composer = "$home/.cache/composer";
+        foreach ( [ $npm, "$npm/_cacache", "$home/.cache", $composer ] as $path ) {
+            if ( is_link( $path ) || ( file_exists( $path ) && realpath( $path ) !== $path ) ) {
+                throw new RuntimeException( 'Talpyklos kelias negali būti simbolinė nuoroda.' );
+            }
+        }
+        // Keep project .npmrc and composer.json out of cache path resolution.
+        if ( is_dir( "$npm/_cacache" ) ) {
+            $this->run( [ 'npm', 'cache', 'clean', '--force', "--cache=$npm" ],
+                'Nepavyko išvalyti npm talpyklos.', 300, cwd: '/' );
+        }
+        if ( is_dir( $composer ) ) {
+            $this->run( [ 'env', "COMPOSER_CACHE_DIR=$composer", 'composer', 'clear-cache', '--no-plugins', '--no-scripts', '--no-interaction' ],
+                'Nepavyko išvalyti Composer talpyklos.', 300, cwd: '/' );
+        }
     }
 
     private function executeCommand( string $step ): void {

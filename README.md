@@ -24,6 +24,10 @@ systemctl restart project-dashboard@demo
 systemctl is-active project-dashboard@demo
 ```
 
+## Rankinis paketų talpyklų valymas
+
+Tik skydelyje pažymėjus paketų talpyklų valymą, vykdytojas po diegimo veiksmų prieš ataskaitą vykdo `npm cache clean --force` ir `composer clear-cache` paskyros standartinėse talpyklose `~/.npm` ir `~/.cache/composer`. Reikia abiejų leidimų `npm` ir `composer`. Talpyklos bendros paskyros projektams. Šio veiksmo negalima įjungti per `agent-workflows.json`. Jis nekeičia `node_modules`, `vendor`, Yii talpyklos ar `www/assets`.
+
 ## Paskyros konfigūracija
 
 Naudokite Linux, PHP CLI su curl, proc_open, GNU timeout, Git arba SVN. Kiekvienai ne root paskyrai skirkite atskirą konfigūraciją už viešo katalogo ribų (root ir paskyros grupė, 0640) bei privatų raktų katalogą (paskyros savininkas, 0700). Kiekvienos paskyros token sugeneruokite su `openssl rand -hex 32`. Nenaudokite reporterio rakto.
