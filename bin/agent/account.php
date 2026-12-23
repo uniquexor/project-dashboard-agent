@@ -38,6 +38,8 @@ function accountProject( array $config, array $project, array &$status ): ?array
     }
     $status['problem'] = null;
     $work = [ 'root' => $path, 'reporter' => [ ...$reporter, ...$params ] ];
+    $allow = $local['allow'] ?? $config['allow'];
+    $status['packageCache'] = !array_diff( [ 'npm', 'composer' ], $allow );
     if ( !$project['deploy'] ) {
         return $work;
     }
@@ -122,7 +124,9 @@ do {
                 unset( $running[$id] );
             }
         }
-        $projects = sendSite( $client, [ 'status' => $status ] )['projects'];
+        $projects = sendSite( $client, [ 'status' => $status, 'component' => [
+            'version' => '1.0.0', 'protocol' => 2, 'capabilities' => [ 'deploy', 'report', 'cache.clear' ],
+        ] ] )['projects'];
         $status = [];
         foreach ( $projects as $project ) {
             $id = (int) $project['id'];

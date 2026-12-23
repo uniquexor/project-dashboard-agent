@@ -8,11 +8,17 @@ Administratoriaus teisėmis klonuokite repozitoriją. Konfigūraciją ir privač
 
 ```sh
 git clone https://github.com/uniquexor/project-dashboard-agent.git /opt/project-dashboard-agent
+install -d -m755 /opt/project-dashboard
+ln -s /opt/project-dashboard-agent/bin/agent /opt/project-dashboard/agent
 ```
 
 Naujai tarnybai naudokite [systemd šabloną](bin/agent/project-dashboard@.service). Patikrinkite PHP kelią. Senesniuose serveriuose /opt/project-dashboard/agent gali būti simbolinė nuoroda į /opt/project-dashboard-agent/bin/agent. PHP tada naudoja ir tos pačios repozitorijos bin/report-worker.php.
 
 ## Atnaujinimas
+
+1.0.0 versija praneša protokolą ir galimybes. Jei serveryje įdiegtas „Server Updater“ 1.0.0 arba naujesnis, po pradinio paskyrų susiejimo vieną kartą kaip root vykdykite `bash /opt/project-dashboard-server-updater/manage.sh agent`. Toliau naudokite skydelio „Komponentai, eiga ir istorija“. Valdomos versijos naudoja `/opt/project-dashboard-releases/agent/current`. Ankstesnė kopija lieka atkūrimui.
+
+### Rankinis atnaujinimas tik nevaldomoms kopijoms
 
 Kai paskyra nevykdo užduočių, atnaujinkite kodą ir perkraukite jos tarnybą. Vietoje demo nurodykite paskyros vardą. Jei paskyrų kelios, perkraukite kiekvieną tarp užduočių.
 

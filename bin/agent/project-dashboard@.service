@@ -5,7 +5,7 @@ After=network-online.target
 [Service]
 User=%i
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/usr/bin/php /opt/project-dashboard-agent/bin/agent/account.php /etc/project-dashboard/%i.json serve
+ExecStart=/usr/bin/php /opt/project-dashboard/agent/account.php /etc/project-dashboard/%i.json serve
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
