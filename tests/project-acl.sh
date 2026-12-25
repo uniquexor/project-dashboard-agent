@@ -1,7 +1,7 @@
 #!/bin/bash
-# Linux only. Run as root with a non-root test account and a trusted script.
+# Linux only. Run as root with a non-root test user and a trusted script.
 set -euo pipefail
-user=${1:?OS account}
+user=${1:?OS user}
 script=${2:-"$(realpath "$(dirname "$0")/../bin/agent/permissions.py")"}
 test "$(id -u)" = 0
 test "$(id -u "$user")" != 0

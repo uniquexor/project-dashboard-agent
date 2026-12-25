@@ -204,20 +204,20 @@ def git_access(before, after, locks):
 if len(sys.argv) >= 4 and sys.argv[1] == '--git':
     if (not os.geteuid() or not all(re.fullmatch('[a-f0-9]{40}([a-f0-9]{24})?', rev) for rev in sys.argv[2:4])
             or not set(sys.argv[4:]) <= {'composer.lock', 'package-lock.json'}):
-        sys.exit('Expected project account, two Git revisions and optional lock files')
+        sys.exit('Expected project user, two Git revisions and optional lock files')
     git_access(sys.argv[2], sys.argv[3], sys.argv[4:])
     sys.exit(0)
 
 
 if len(sys.argv) >= 3 and sys.argv[1] == '--preflight' and set(sys.argv[2:]) <= outputs.keys():
     if not os.geteuid():
-        sys.exit('Run deployment checks as the project account')
+        sys.exit('Run deployment checks as the project user')
     print(preflight(sys.argv[2:]) or '')
     sys.exit(0)
 
 if len(sys.argv) == 3 and sys.argv[1] == '--check' and sys.argv[2] in outputs:
     if not os.geteuid():
-        sys.exit('Run deployment checks as the project account')
+        sys.exit('Run deployment checks as the project user')
     verify(sys.argv[2])
     sys.exit(0)
 
@@ -225,10 +225,10 @@ if os.geteuid() or len(sys.argv) != 3:
     sys.exit('Usage as root: python3 -I permissions.py USER PROJECT')
 user, root = sys.argv[1:]
 if not re.fullmatch('[a-z_][a-z0-9_-]{0,63}', user) or not re.fullmatch('/[a-zA-Z0-9_@. /-]+', root):
-    sys.exit('Invalid account or path')
+    sys.exit('Invalid username or path')
 uid = pwd.getpwnam(user).pw_uid
 if not uid or os.path.realpath(root) != root or os.stat(root).st_uid != uid:
-    sys.exit('Use the canonical project path owned by the non-root deployment account')
+    sys.exit('Use the canonical project path owned by the non-root deployment user')
 if not shutil.which('setfacl') or not shutil.which('getfacl'):
     sys.exit('Install Linux acl tools first')
 os.chdir(root)

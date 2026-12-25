@@ -1,12 +1,12 @@
 # Project Dashboard Agent
 
-Linux paskyrų agentas vykdo projektų diegimo ir ataskaitų užduotis. Pradinė versija paimta iš project-dashboard (ba30104). Projekto reporteris ir priklausomybių atnaujinimo agentas yra atskiri komponentai.
+The Linux per-user agent handles project deployment and reporting. Originally extracted from project-dashboard (ba30104). The project reporter and dependency update agent are separate components.
 
-Nuo 1.1.0 agentas gali diegti projektą be „ProjectBuilder“, kai neatnaujinamos priklausomybės. Automatiškai patvirtintą diegimą jis tęsia iškart, pakartotinai patikrinęs reviziją ir vietinius failus. Vykstant darbams agentas apklausia skydelį kas sekundę, ramybės metu intervalas ilgėja iki 4 sekundžių.
+Since 1.1.0 the agent deploys without ProjectBuilder when dependencies stay unchanged. It continues auto-approved deployments immediately after rechecking revision and local files. Polling intervals range from one second while busy to four seconds when idle.
 
-## Įdiegimas
+## Installation
 
-Administratoriaus teisėmis klonuokite repozitoriją. Konfigūraciją ir privačius raktus laikykite už jos ribų.
+Clone the repository as administrator. Keep configuration and private keys outside it.
 
 ```sh
 git clone https://github.com/uniquexor/project-dashboard-agent.git /opt/project-dashboard-agent
@@ -14,15 +14,15 @@ install -d -m755 /opt/project-dashboard
 ln -s /opt/project-dashboard-agent/bin/agent /opt/project-dashboard/agent
 ```
 
-Naujai tarnybai naudokite [systemd šabloną](bin/agent/project-dashboard@.service). Patikrinkite PHP kelią. Senesniuose serveriuose /opt/project-dashboard/agent gali būti simbolinė nuoroda į /opt/project-dashboard-agent/bin/agent. PHP tada naudoja ir tos pačios repozitorijos bin/report-worker.php.
+Use the [systemd template](bin/agent/project-dashboard@.service) for new services. Verify the PHP path. Older servers may symlink /opt/project-dashboard/agent to /opt/project-dashboard-agent/bin/agent. PHP also uses bin/report-worker.php from that repository.
 
-## Atnaujinimas
+## Updates
 
-1.0.0 versija praneša protokolą ir galimybes. Jei serveryje įdiegtas „Server Updater“ 1.0.0 arba naujesnis, po pradinio paskyrų susiejimo vieną kartą kaip root vykdykite `bash /opt/project-dashboard-server-updater/manage.sh agent`. Toliau naudokite skydelio „Komponentai, eiga ir istorija“. Valdomos versijos naudoja `/opt/project-dashboard-releases/agent/current`. Ankstesnė kopija lieka atkūrimui.
+Version 1.0.0 reports protocol and capabilities. With Server Updater 1.0.0+ run `bash /opt/project-dashboard-server-updater/manage.sh agent` once as root after initial user pairing. Then use **Components** and **History and progress**. Managed versions use `/opt/project-dashboard-releases/agent/current`. The previous copy remains available for recovery.
 
-### Rankinis atnaujinimas tik nevaldomoms kopijoms
+### Manual updates for unmanaged installations only
 
-Kai paskyra nevykdo užduočių, atnaujinkite kodą ir perkraukite jos tarnybą. Vietoje demo nurodykite paskyros vardą. Jei paskyrų kelios, perkraukite kiekvieną tarp užduočių.
+Update code and restart each worker service while idle. Replace demo with the username.
 
 ```sh
 cd /opt/project-dashboard-agent
@@ -32,13 +32,13 @@ systemctl restart project-dashboard@demo
 systemctl is-active project-dashboard@demo
 ```
 
-## Rankinis paketų talpyklų valymas
+## Manual package cache clearing
 
-Tik skydelyje pažymėjus paketų talpyklų valymą, vykdytojas po diegimo veiksmų prieš ataskaitą vykdo `npm cache clean --force` ir `composer clear-cache` paskyros standartinėse talpyklose `~/.npm` ir `~/.cache/composer`. Reikia abiejų leidimų `npm` ir `composer`. Talpyklos bendros paskyros projektams. Šio veiksmo negalima įjungti per `agent-workflows.json`. Jis nekeičia `node_modules`, `vendor`, Yii talpyklos ar `www/assets`.
+When selected in the dashboard, the worker runs `npm cache clean --force` and `composer clear-cache` after deployment steps and before reporting. Standard caches under the user home directory (`.npm` and `.cache/composer`) are shared across projects. Both `npm` and `composer` permissions are required. This action is unavailable in `agent-workflows.json`. It leaves `node_modules`, `vendor`, Yii cache and `www/assets` untouched.
 
-## Paskyros konfigūracija
+## User configuration
 
-Naudokite Linux, PHP CLI su curl, proc_open, GNU timeout, Git arba SVN. Kiekvienai ne root paskyrai skirkite atskirą konfigūraciją už viešo katalogo ribų (root ir paskyros grupė, 0640) bei privatų raktų katalogą (paskyros savininkas, 0700). Kiekvienos paskyros token sugeneruokite su `openssl rand -hex 32`. Nenaudokite reporterio rakto.
+Use Linux, PHP CLI with curl and proc_open, GNU timeout and Git or SVN. Give each non-root user its own configuration outside the web root (root and user group, 0640) and private key directory (user, 0700). Generate a separate token with `openssl rand -hex 32` for each user. Never reuse reporter keys.
 
 ```json
 {
@@ -55,43 +55,43 @@ Naudokite Linux, PHP CLI su curl, proc_open, GNU timeout, Git arba SVN. Kiekvien
 }
 ```
 
-Paskyros teisėmis vykdykite `php /opt/project-dashboard-agent/bin/agent/account.php /etc/project-dashboard/demo.json pair`. Serverio kortelėje pridėkite OS paskyrą su tuo pačiu vardu, baziniu katalogu ir gautu SHA-256. Paleiskite `project-dashboard@demo.service` naudodami pateiktą šabloną arba per cron be argumento serve kartą per minutę. Viena tarnyba aptarnauja visus paskyros projektus, o pcntl leidžia atskirai atlikti ilgesnius darbus.
+As the selected user run `php /opt/project-dashboard/agent/account.php /etc/project-dashboard/demo.json pair`. On the server card add the same OS username, base directory and returned SHA-256. Start `project-dashboard@demo.service` using the template or run every minute via cron without `serve`. One service handles all projects for that user. pcntl allows separate long-running jobs.
 
-Projekto kelias turi būti tikras katalogas nurodytoje srityje, su yii, vendor ir veikiančiu reporter/send. Tikrinamas reporterio projekto ID. Yii config/params.php naudokite params. Numatytoji saugykla ir šaka nustatomos pagal vietinę Git arba SVN kopiją. Galima fiksuoti repo ir branch projekto nustatymuose serveryje. GitHub skaitymo raktas sukuriamas paskyros kataloge. Esamam raktui įrašykite identity (kelias, šalia turi būti .pub) arba existingAccess (naudoti dabartinę prieigą). Iš anksto patikrinkite GitHub SSH serverio raktą ir įrašykite į known_hosts arba nurodykite knownHosts kelią.
+Use a real project directory within scope containing yii, vendor and working reporter/send. The reporter project ID is checked. Use `params` for Yii config/params.php. Repository and branch default to the local Git or SVN copy. Pin `repo` and `branch` in server project settings if needed. A GitHub read key is generated under the user home directory. For existing credentials use `identity` (path with adjacent .pub) or `existingAccess`. Verify GitHub SSH host keys and add to known_hosts or specify `knownHosts`.
 
-### Projekto diegimo teisės Linux serveryje
+### Linux deployment permissions
 
-Administratoriui skirta komanda naudoja Python 3.6+, runuser ir Linux acl įrankius. Failas ir jo kelio katalogai turi priklausyti root ir būti apsaugoti nuo kitų naudotojų rašymo. Vykdytojui sudo teisių nereikia.
+The administrator command requires Python 3.6+, runuser and Linux acl tools. Use /opt/project-dashboard/agent/permissions.py from the agent repository. Root must own the script and parent directories with writes disabled for other users. Workers need no sudo access.
 
-Pridėję projektą, skiltyje „Diegimas → Diegimo teisės (ACL)“ nukopijuokite komandą. Patikrinkite vietinę OS paskyrą ir absoliutų projekto kelią. Vykdykite kaip root tik tada, kai projektas nediegiamas ir jo failai nekeičiami. Projekto katalogas turi priklausyti šiai paskyrai. Pavyzdys
+After adding a project copy the command from **Deployment → Deployment permissions (ACL)**. Verify the OS user and absolute project path. Run as root only while the project is idle and files are unchanged. The user must own the project directory.
 
 ```sh
 python3 -I /opt/project-dashboard-agent/bin/agent/permissions.py demo '/home/demo/web'
 ```
 
-Prieš kiekvieną pakeitimų grupę ankstesnės teisės įrašomos į komandos nurodyto katalogo before.acl failą. Jei komanda sustoja, ankstesnės grupės gali būti pakeistos. Atkurdami peržiūrėkite kopiją ir patikrinkite, ar keliai tebėra tie patys. Atkūrimas vykdomas per setfacl -P --restore su patikrinta kopija.
+Before each batch the command records permissions in before.acl in the indicated directory. A failure may leave earlier batches applied. Review paths before restoring a verified backup with `setfacl -P --restore`.
 
-Prieigos teisės taikomos lock failams, vendor, node_modules, assets/vue/dist, www/vue/dist, Git sekamų failų tėviniams katalogams ir Git darbiniams metaduomenims. Skriptas neseka simbolinių nuorodų ir nekeičia kelių kietųjų nuorodų turinčių failų ar .env failų. Git hooks praleidžiami.
+Permissions cover lockfiles, vendor, node_modules, assets/vue/dist, www/vue/dist, parents of Git-tracked files and Git working metadata. The script skips symlinks, multiply linked files, .env files and Git hooks.
 
-Prieš paleisdami patikrinkite projekto šakninio katalogo grupę ir PHP proceso narystę joje. Kai ši grupė turi skaitymo ir perėjimo teises, jos ID skiriasi nuo nulio ir savininko pagrindinės grupės ID, skriptas ją naudoja kaip bendrą skaitymo grupę. Kitu atveju atliekamas tik diegimo paskyros ACL paruošimas ir grupės patikra praleidžiama.
+Check project root group and PHP process membership first. A group with read and traversal rights and an ID distinct from zero and the owner’s primary group becomes the shared read group. Otherwise only deployment user ACLs are prepared and group checks are skipped.
 
-Bendrai grupei skriptas paruošia vendor, assets/vue/dist ir www/vue/dist. Jei yra tėvinis katalogas, trūkstamą išvesties katalogą sukuria projekto savininko teisėmis. Esamiems failams nustato grupės skaitymą, katalogams papildomai suteikia perėjimo teisę, setgid ir paveldimas ACL. Atskiras paveldimas grupės ACL įrašas išlaiko skaitymo prieigą ir tada, kai katalogas praranda setgid. Anksčiau paruoštiems projektams komandą pakartokite, jei tokio įrašo nėra. Atkūrus before.acl naujai sukurti katalogai lieka.
+For shared access the script prepares vendor, assets/vue/dist and www/vue/dist. Missing outputs with existing parents are created as project owner. Files receive group read access. Directories also receive traversal, setgid and inherited ACLs. A named inherited group entry preserves access if setgid is lost. Rerun setup on older projects missing this entry. Restoring before.acl leaves new directories in place.
 
-Po Git fast-forward ir vietinių lock failų atkūrimo vykdytojas paleidžia permissions.py su --git projekto paskyros teisėmis. Jei aptikta bendra projekto grupė, tikrinami tik pakeisti arba nauji programos failai, jų katalogai ir atkurti lock failai. Kai prieigos trūksta, vykdytojas suteikia grupei skaitymą, katalogams ir perėjimą. Svetimai failo grupei teisių neprideda. Paslėpti keliai, privatūs katalogai, simbolinės nuorodos ir į leidžiamų tipų sąrašą nepatenkantys failai praleidžiami. Sąrašą apibrėžia application_file. Paslapčių nelaikykite sekamuose programos failuose. Aptikus konfliktuojančią ACL kaukę diegimas sustoja, Git pakeitimai lieka. Atnaujinkite SiteWorkflow.php ir permissions.py kartu.
+After Git fast-forward and lockfile restoration the worker runs `permissions.py --git` as the project user. With a shared group it checks changed or new application files, their directories and restored lockfiles. It grants missing group read and directory traversal without widening access for unrelated file groups. Hidden paths, private directories, symlinks and types outside `application_file` are skipped. Keep secrets out of tracked application files. A conflicting ACL mask stops deployment and leaves Git changes in place. Update SiteWorkflow.php and permissions.py together.
 
-Rengdamas planą ir prieš keisdamas reviziją vykdytojas paleidžia permissions.py --preflight suplanuotiems Composer ir build žingsniams. Aptikęs bendrą projekto grupę tikrina vendor ir esamų Vue dist katalogų skaitymą ir paveldėjimą. Failų medžio neperžiūri. Jei nėra nė vieno dist, tikrina žinomus išvesties kelius su esamu tėviniu katalogu. Jei grupės neaptinka, grupės patikrą praleidžia. Atnaujinkite SiteWorkflow.php, SiteClient.php ir permissions.py kartu.
+During planning and before revision changes, `permissions.py --preflight` checks planned Composer and build outputs. For shared groups it checks read access and inheritance on vendor and existing Vue dist directories without traversing trees. If neither dist exists, it checks known paths with existing parents. Update SiteWorkflow.php, SiteClient.php and permissions.py together.
 
-Vykdytojas matuoja laiką tarp žingsnių pradžios pranešimų, įskaitant ryšio laiką. Autonominio diegimo žurnalas išsaugo ir trukmes. Ataskaitos laikas skaičiuojamas nuo diegimo patvirtinimo iki galutinės būsenos užregistravimo valdymo skydelyje.
+Step durations include communication between start messages. Offline logs preserve durations. Report time runs from deployment confirmation to final dashboard status.
 
-Kai išvesties katalogas paveldi bendrą projekto grupę ir turi grupės skaitymo bei perėjimo teises, vykdytojas Composer ir build žingsniams laikinai taiko umask 0027. Po šių žingsnių jis paleidžia permissions.py su `--check composer` arba `--check build` projekto paskyros teisėmis. Patikra vertina grupės prieigą pagal ACL ir kaukę. Ji nekeičia teisių ir netikrina PHP proceso narystės grupėje. Nepavykus patikrai diegimas sustoja, jau atlikti pakeitimai lieka. Patikrinkite teises ir prireikus pakartokite ACL paruošimą.
+For outputs inheriting a shared group with read and traversal access, Composer and build temporarily use umask 0027. Afterwards the user runs permissions.py with `--check composer` or `--check build`. Checks evaluate ACLs and masks without changing permissions or verifying PHP process membership. Failure stops deployment and leaves prior changes in place. Review permissions and repeat ACL setup if necessary.
 
-### Ataskaitos
+### Reports
 
-Dashboard’as užsako naktines ataskaitas 03–04 val. savo laiku ir po priklausomybių diegimo. Patikrinę ryšį pašalinkite tik atitinkamus ankstesnius reporter/send cron įrašus ir išjunkite pavienes dashboard-site bei dashboard-refresh tarnybas. Vietinės reporterio eilės vykdytojas, jei naudojamas, turi likti. Registrų patikrai palikite inventory/check. Serverio inventorius siunčiamas atskirai kartą per serverį.
+The dashboard requests nightly reports between 03:00 and 04:00 dashboard time and after dependency installation. Verify connectivity before removing matching reporter/send cron jobs and disabling individual dashboard-site and dashboard-refresh services. Retain any local reporter queue worker and inventory/check for registry checks. Server inventory runs separately once per server.
 
-### Projekto diegimo nustatymai
+### Project deployment settings
 
-Tikslinėje revizijoje projekto šaknyje galima laikyti `agent-workflows.json`. Jis visiškai pakeičia serverio projekto `defaults`. Visi laukai neprivalomi. Pavyzdys
+An optional `agent-workflows.json` in the target revision root fully replaces server project `defaults`. All fields are optional.
 
 ```json
 {
@@ -99,19 +99,19 @@ Tikslinėje revizijoje projekto šaknyje galima laikyti `agent-workflows.json`. 
     "migrations": true,
     "cache": { "auto": false },
     "services": [
-        { "name": "example-queue.service", "label": "Užduočių eilė", "onChange": ["**/*.php", "composer.lock"] },
+        { "name": "example-queue.service", "label": "Job queue", "onChange": ["**/*.php", "composer.lock"] },
         { "name": "example-worker.service" }
     ]
 }
 ```
 
-`true` įtraukia žingsnį į kiekvieną jam tinkamą planą, `false` jį išjungia. Su `{"auto":false}` žingsnį galima pasirinkti tik rankiniu būdu. `onChange` tikrina bent vieną santykinį Git arba SVN kelią, įskaitant ištrintus failus, planuojamus ir atkuriamus lock failus. `*` ir `?` veikia viename kelio komponente, atskiras `**` atitinka nulį arba daugiau katalogų. Iki 64 šablonų vienam veiksmui. Jei migracijos gali ateiti iš paketų, atsižvelkite ir į jų lock failus arba palikite `true`.
+`true` includes a step in every eligible plan. `false` disables it. `{"auto":false}` allows manual selection only. `onChange` matches any relative Git or SVN path including deletions, planned and restored lockfiles. `*` and `?` match within a path component. A standalone `**` matches zero or more directories. Allow up to 64 patterns per action. Include lockfiles for package migrations or keep `true`.
 
-Galima nurodyti iki 16 konkrečių .service vardų. Be `onChange` servisas perkraunamas pasikeitus failams arba diegiant paketus. Vien priklausomybių atnaujinimas be projekto diegimo servisų neperkrauna. Žingsnių eilė yra revizija, būtini paketai, build, migracijos, Yii talpykla, servisai deklaravimo tvarka, versijų ataskaita. Automatiškai ataskaita siunčiama įdiegus paketus. Paskyros agentas su būsenos pranešimu pateikia įdiegtos versijos veiksmų sąrašą. Pavienėms ir grupinėms užduotims suvestinė įsimena pasirinkimus paleidimo metu ir pritaiko juos pagal tikslinės revizijos leidžiamus veiksmus. Jei pasirinkto serviso nebėra, užduotis sustoja prieš įrašant paketų pakeitimus. Papildomo patvirtinimo nereikia. Neužbaigtus sąlyginius veiksmus agentas vėl pasiūlo kitame plane. Rankiniu būdu išjungtą automatiką reikia pakartoti rankiniu būdu.
+List up to 16 explicit .service names. Without `onChange`, changes or package installation trigger restarts during deployment. Dependency-only updates skip restarts. Order is revision, required packages, build, migrations, Yii cache, services in declared order and version report after package installation. Per-user agents report installed revision actions with status. Individual and batch selections are saved at launch and applied to the target revision without further approval. A missing selected service stops the job before package commits. Unfinished conditional steps return in the next plan. Retry manually disabled automation yourself.
 
-#### Vienkartinis servisų perkrovimo įjungimas serveryje
+#### Enable service restarts once per server
 
-Pirmiausia atnaujinkite suvestinę ir paskyrų agentus per Git, kol nevyksta užduotys. Vykdytojo kodas, kelio katalogai ir systemd failai turi priklausyti root ir būti apsaugoti nuo kitų naudotojų rašymo. Naudokite atskirą `/opt/project-dashboard-agent` saugyklą. Administratoriaus komandos po `git pull --ff-only`
+Update the dashboard and idle per-user agents via Git first. Root must own worker code, parent directories and systemd files with writes disabled for others. Use a separate `/opt/project-dashboard-agent` repository. Run as administrator after `git pull --ff-only`.
 
 ```sh
 cd /opt/project-dashboard-agent
@@ -121,38 +121,38 @@ systemctl enable --now project-dashboard-restart.socket
 systemctl restart project-dashboard@demo
 ```
 
-Vietoje demo nurodykite paskyrą. Atnaujinę agentą perkraukite kiekvieną jo paskyrą. Jei servisų perkrovimo nereikia, lizdo diegti nereikia. Jį išjungia `systemctl disable --now project-dashboard-restart.socket`. Vykdytojui palikite `NoNewPrivileges=yes`.
+Replace demo with your user. Restart the service for each user after upgrades. The socket is optional for deployments without service restarts. Disable with `systemctl disable --now project-dashboard-restart.socket`. Retain `NoNewPrivileges=yes`.
 
-Lizdas priima vietines užklausas. Pagal Linux SO_PEERCRED nustatoma paskyra ir skaitomas jos root valdomas `/etc/project-dashboard/<paskyra>.json`. Prieš keičiant serverio reviziją tikrinami visi pasirinkti servisai. Prieš kiekvieną perkrovimą pagalbinė programa per HTTPS vieną kartą gauna leidimą konkrečiam vykdomam patvirtinto plano žingsniui. Tikrinami projekto ID, serveris, paskyra, kelias, užduotis ir serviso vardas. Net autonominiam diegimui šiuo metu būtinas ryšys su suvestine. Nepavykus patikrai diegimas sustoja. Anksčiau įrašyti pakeitimai lieka.
+The local socket identifies the user via Linux SO_PEERCRED and reads root-controlled `/etc/project-dashboard/<account>.json`. All selected services are checked before revision changes. Before each restart the helper gets one-time HTTPS authorization for the current approved step, checking project ID, server, user, path, job and service. Even offline deployment requires dashboard connectivity here. Failure stops deployment without reverting earlier changes.
 
-Leidžiamas tik tiksliai sutampantis `WorkingDirectory`, priklausantis vykdytojo paskyrai, ir `User` lygus tai paskyrai arba www-data. Serviso failas turi būti `/etc/systemd/system/<vardas>.service`, įkeltas be papildomų drop-in failų, nuorodų, RootDirectory ar RootImage. Root servisai, alias ir šablonai neleidžiami. Po restart tikrinama is-active būsena. Projektui skirkite atskirą katalogą. Viena Linux paskyra nesukuria saugumo izoliacijos tarp jos vykdomų projektų. Administratoriui lieka atsakomybė patikrinti paties systemd vieneto privilegijas ir priklausomybes.
+Require exact user-owned `WorkingDirectory` and `User` matching that user or www-data. Load `/etc/systemd/system/<name>.service` directly without drop-ins, symlinks, RootDirectory or RootImage. Root services, aliases and templates are forbidden. Check is-active after restart. Dedicate a directory per project. Projects sharing a Linux user lack isolation. Administrators must inspect unit privileges and dependencies.
 
-#### Numatytieji veiksmai ir patikros
+#### Defaults and checks
 
-Diegiant su priklausomybių atnaujinimu arba be jo, migracijos pagal nutylėjimą vykdomos, jei projekto `allow` sąraše yra `migrations`. Atskiro failo tam nereikia. Jei leidimo nėra, agentas praleidžia migracijas, o aiškiai nurodžius `"migrations": true` atmeta planą.
+Deployments with or without dependency updates run migrations by default when `allow` contains `migrations`. No extra file is needed. Without permission migrations are skipped unless explicitly enabled with `"migrations": true`, which rejects the plan.
 
-Norėdami išjungti migracijas, įrašykite `{"migrations":false}` į `agent-workflows.json` arba, jei failo nėra, nustatykite `defaults.migrations` į `false`. Talpyklos išvalymas (`cache`) pagal nutylėjimą išjungtas.
+Disable with `{"migrations":false}` in `agent-workflows.json` or set `defaults.migrations` to `false` when the file is absent. Cache clearing (`cache`) defaults to off.
 
-Prieš patvirtinimą ir diegimą Git vykdytojas tikrina vietinius pakeitimus tiek indekse, tiek darbiniame kataloge. Nesusiję pakeitimai lieka vietoje. Diegimą stabdo konfliktai su diegiama revizija, neišspręsti sujungimai, pakeistas sekamas agent-workflows.json ir suplanuotų veiksmų manifestų bei kitų saugomų kelių pakeitimai. Vykdytojas naudoja tik fast-forward ir nedaro automatinio stash. Klaidoje rodomi santykiniai failų keliai. Pasirinktiniai build skriptai gali naudoti ir kitus vietinius failus, todėl peržiūrėkite jų poveikį. SVN patikra išlieka griežta.
+Before approval and deployment Git checks index and working tree. Unrelated changes remain. Conflicts with target files, unresolved merges, modified tracked agent-workflows.json, affected manifests and protected paths block deployment. Only fast-forward is allowed. No automatic stash. Errors list relative paths. Review custom build scripts for other local inputs. SVN checks remain strict.
 
-Vykdytojas lygina darbinės kopijos ir tikslinę Git arba SVN revizijas. Composer diegimą lemia composer.json ir composer.lock, npm diegimą – package.json, package-lock.json, npm-shrinkwrap.json ir .npmrc projekto šaknyje. Vykdytojas taip pat įtraukia suplanuotus ir atkuriamus lock failus. Jei nėra vendor/composer/installed.json arba node_modules, diegiamos atitinkamos priklausomybės. Kad po nepavykusio diegimo būtų galima pakartoti tik nebaigtus žingsnius, prieš revizijos keitimą vykdytojas privačiame projekto kopijų kataloge sukuria pending-composer arba pending-npm katalogus. Po kiekvieno sėkmingo žingsnio jo žymą pašalina.
+Compare working and target Git or SVN revisions. Composer watches composer.json and composer.lock. npm watches root package.json, package-lock.json, npm-shrinkwrap.json and .npmrc. Planned and restored lockfiles count. Missing vendor/composer/installed.json or node_modules triggers installation. Before revision changes the worker creates pending-composer or pending-npm directories in private project backups. Each successful step removes its marker so retries address unfinished work.
 
-Jei build taisyklė nenurodyta, visuose trijuose scenarijuose net ir praleidus npm ci automatiškai vykdomas npm run build, jei diegiamos revizijos package.json turi netuščią scripts.build. Norėdami praleisti šį žingsnį, agent-workflows.json nurodykite `{"build":false}`. Jei build aiškiai įjungtas, o skripto nėra, planas atmetamas. Kai build reikalingas, vietiniame projekto allow sąraše turi būti build. Be šio leidimo vykdytojas sustoja prieš keisdamas reviziją.
+Without a build rule all three workflows run npm run build when the target package.json defines nonempty scripts.build, even if npm ci is skipped. Disable with `{"build":false}` in agent-workflows.json. Explicit builds without scripts fail planning. Required builds need local build permission in allow before revision changes.
 
-Vykdytojas tikrina vietinius leidimus prieš patvirtinimą ir prieš diegimą. Automatiškai nustatomi Composer ir npm pagal sekamus manifestus ir lock failus. Diegiama su išjungtais Composer papildiniais bei skriptais ir npm install skriptais. Build vykdo npm run build, migrations vykdo Yii migrate be interaktyvaus patvirtinimo, cache vykdo Yii cache/flush-all. Paprastas atnaujinimas praleidžia migracijas. Nežinomi laukai ir komandų eilutės atmetami. Build ir Yii gali vykdyti repozitorijos kodą, todėl tvirtinkite tik patikimas revizijas. Neduokite svetainei root ar Docker prieigos.
+Local permissions are verified before approval and deployment. Tracked manifests and lockfiles determine Composer and npm use. Composer plugins and scripts and npm install scripts are disabled. Build runs npm run build, migrations run noninteractive Yii migrate and cache runs Yii cache/flush-all. Simple updates skip migrations. Unknown fields and command lines are rejected. Approve only trusted revisions because build and Yii execute repository code. Keep root and Docker access away from websites.
 
-### Autonominis diegimas
+### Offline deployment
 
-Vykdytojui reikia privataus rašomo katalogo už projekto ribų. Kol diegimo eiga nepatvirtinta, pranešimai saugomi `$HOME/.project-dashboard-progress/`. Paskyros vykdytojas juos pakartotinai siunčia prisijungęs prie API, atskiras `site.php` vykdytojas tai daro per kitą paleidimą. Saugomi pranešimai apie žingsnius ir galutinį rezultatą. Diegimo komandų iš šių failų vykdytojas nekartoja. Po dviejų valandų be eigos patvirtinimo užduotis pažymima kaip neaiškios būsenos ir reikia rankinės patikros.
+Provide a private writable directory outside the project. Unconfirmed progress and final results stay in `$HOME/.project-dashboard-progress/`. The worker for this user resends on reconnect. Standalone `site.php` retries at next startup. Stored messages never replay commands. Two hours without acknowledgment requires manual review of uncertain status.
 
-Prieš pirmą diegimą patikrinkite ir esamus projektus, kurių `allow` sąraše jau yra `migrations`. Jiems migracijos dabar įjungtos pagal nutylėjimą.
+Review existing projects with `migrations` in `allow` before deploying because migrations now default to enabled for them.
 
-### Vietinių lock failų atkūrimas
+### Restore local lockfiles
 
-Patikrinkite, ar vykdytojo `HOME` yra rašomas ir už viešo projekto katalogo ribų.
+Ensure worker `HOME` is writable and outside the public directory.
 
-Kai serverio parinktis įjungta, per patikrą vykdytojas apskaičiuoja pakeistų failų SHA-256 ir perduoda planui. Prieš Git sujungimą jis išsaugo kopijas ir atkuria tik atitinkamam diegimo žingsniui reikalingus `composer.lock` ir `package-lock.json` iš dabartinės serverio revizijos. Ištrinti, į indeksą įtraukti ar po patikros pasikeitę failai sustabdo diegimą. Jei nepavyksta išsaugoti kopijų, failai neatkuriami. Po sujungimo vykdomi suplanuoti `composer install` ir `npm ci`, net kai revizija nepasikeitė.
+When enabled, the worker sends SHA-256 hashes of modified files for planning. Before Git merge it backs up and restores only required `composer.lock` and `package-lock.json` files from the current server revision. Deleted, staged or subsequently changed files block deployment. Backup failure prevents restoration. Planned `composer install` and `npm ci` run after merge even at the same revision.
 
-Kopijų katalogas yra `$HOME/.project-dashboard-locks/<SHA-256>`. Jo pavadinimą projekto šaknyje parodo `printf %s "$(pwd -P)" | sha256sum`. Kiekvienam failui paliekamos penkios naujausios kopijos su UTC data ir pradine Git revizija. Eigos lange rodoma, kuriuos failus numatyta atkurti ir ar vykdytojas patvirtino atkūrimą.
+Backups live in `$HOME/.project-dashboard-locks/<SHA-256>`. Run `printf %s "$(pwd -P)" | sha256sum` in the project root to identify the directory. Each file retains five latest copies with UTC timestamps and original Git revisions. Progress shows planned and confirmed restores.
 
-Diegiama esamoje darbinėje kopijoje. Prieš migracijas pasirūpinkite atsargine kopija. Jei žingsnis nepavyksta, vykdymas sustoja, automatinio ankstesnės būsenos atkūrimo nėra. Po neaiškaus rezultato patikrinkite serverį ir repozitoriją. Po sėkmingo diegimo „Dashboard“ užsako reporter/send ir registrų patikrą tik jei vykdytas composer install arba npm ci. Kitais atvejais užduotis baigiama iškart. Rankinės ir naktinės ataskaitos nesikeičia.
+Deployment modifies the existing working copy. Back up before migrations. Failure stops execution without automatic rollback. Check the server and repository after uncertain results. Successful deployments request reporter/send and registry checks only after composer install or npm ci. Other jobs finish immediately. Manual and nightly reports remain unchanged.

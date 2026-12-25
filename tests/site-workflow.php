@@ -3,8 +3,8 @@
 
     foreach ( [
         'private-path: Permission denied (publickey).' => 'SSH',
-        'fatal: couldn\'t find remote ref private-path' => 'šaka',
-        'fatal: detected dubious ownership in private-path' => 'savininku',
+        'fatal: couldn\'t find remote ref private-path' => 'branch',
+        'fatal: detected dubious ownership in private-path' => 'owner',
         'Host key verification failed. private-path' => 'known_hosts',
     ] as $stderr => $expected ) {
         $hint = SiteWorkflow::gitHint( $stderr, 128 );
@@ -42,7 +42,7 @@
             SiteWorkflow::steps( '{}', $files, $basic, $workflow, $package );
             throw new Exception( 'Automatic build bypassed local permission' );
         } catch ( RuntimeException $error ) {
-            if ( !str_contains( $error->getMessage(), 'neleidžia veiksmų: build' ) ) {
+            if ( !str_contains( $error->getMessage(), 'disallows these actions: build' ) ) {
                 throw $error;
             }
         }

@@ -24,7 +24,7 @@ final class SiteWorkflow {
         rewind( $log );
         $output = stream_get_contents( $log, $limit + 1 );
         if ( strlen( $output ) > $limit ) {
-            throw new RuntimeException( $error . ' Viršytas išvesties dydis.' );
+            throw new RuntimeException( $error . ' Output limit exceeded.' );
         }
         return $git && in_array( '-z', $args, true ) ? $output : rtrim( $output );
     }
@@ -32,15 +32,15 @@ final class SiteWorkflow {
     public static function gitHint( string $stderr, int $code ): string {
 
         return match ( true ) {
-            $code === 124 => ' Viršytas laiko limitas.',
-            stripos( $stderr, 'publickey' ) !== false => ' SSH serveris atmetė raktą. Patikrinkite projekto serverio skaitymo raktą.',
-            stripos( $stderr, 'Host key verification failed' ) !== false => ' Nepavyko patvirtinti SSH serverio tapatybės. Patikrinkite known_hosts.',
-            stripos( $stderr, "couldn't find remote ref" ) !== false => ' Saugykloje nerasta nurodyta šaka.',
-            stripos( $stderr, 'repository not found' ) !== false => ' Saugykla nerasta arba paskyra neturi skaitymo teisės.',
-            stripos( $stderr, 'dubious ownership' ) !== false => ' Git nepasitiki katalogo savininku. Patikrinkite vykdytojo paskyrą.',
-            stripos( $stderr, 'permission denied' ) !== false => ' Prieiga uždrausta. Patikrinkite vykdytojo teises.',
-            stripos( $stderr, 'would be overwritten' ) !== false => ' Vietiniai failai būtų perrašyti. Pirmiausia juos išsaugokite.',
-            stripos( $stderr, 'could not resolve' ) !== false => ' Nepavyko nustatyti saugyklos serverio adreso.',
+            $code === 124 => ' Time limit exceeded.',
+            stripos( $stderr, 'publickey' ) !== false => ' SSH server rejected the key. Check the project read key on the server.',
+            stripos( $stderr, 'Host key verification failed' ) !== false => ' SSH host verification failed. Check known_hosts.',
+            stripos( $stderr, "couldn't find remote ref" ) !== false => ' Requested branch not found in the repository.',
+            stripos( $stderr, 'repository not found' ) !== false => ' Repository missing or user lacks read access.',
+            stripos( $stderr, 'dubious ownership' ) !== false => ' Git does not trust the directory owner. Check which user runs the worker.',
+            stripos( $stderr, 'permission denied' ) !== false => ' Access denied. Check worker permissions.',
+            stripos( $stderr, 'would be overwritten' ) !== false => ' Local files would be overwritten. Back them up first.',
+            stripos( $stderr, 'could not resolve' ) !== false => ' Could not resolve the repository hostname.',
             default => '',
         };
     }
@@ -48,13 +48,13 @@ final class SiteWorkflow {
     private function git( string ...$args ): string {
 
         return $this->run( [ 'git', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false', ...$args ],
-            "Nepavyko „git $args[0]“." );
+            "git $args[0] failed." );
     }
 
     private function svn( string ...$args ): string {
 
         return $this->run( [ 'svn', '--non-interactive', '--no-auth-cache', ...$args ],
-            'SVN veiksmas nepavyko. Patikrinkite prieigą ir reviziją.' );
+            'SVN operation failed. Check access and revision.' );
     }
 
     // Keep glob matching segment-based. Only a complete ** component crosses directories.
@@ -91,12 +91,12 @@ final class SiteWorkflow {
         if ( !$rule instanceof stdClass || !(array) $rule || array_diff( array_keys( (array) $rule ), $keys )
             || ( property_exists( $rule, 'auto' ) && !is_bool( $rule->auto ) )
             || ( property_exists( $rule, 'onChange' ) && ( !is_array( $rule->onChange ) || !$rule->onChange || count( $rule->onChange ) > 64 ) ) ) {
-            throw new RuntimeException( 'Netinkama agent-workflows.json taisyklė.' );
+            throw new RuntimeException( 'Invalid agent-workflows.json rule.' );
         }
         foreach ( $rule->onChange ?? [] as $pattern ) {
             if ( !is_string( $pattern ) || !preg_match( '~^[^/\\\\\x00-\x1f][^\\\\\x00-\x1f]{0,255}$~D', $pattern )
                 || array_intersect( explode( '/', $pattern ), [ '', '.', '..' ] ) ) {
-                throw new RuntimeException( 'Netinkamas onChange kelias.' );
+                throw new RuntimeException( 'Invalid onChange path.' );
             }
         }
         return (array) $rule + [ 'auto' => true ];
@@ -108,13 +108,13 @@ final class SiteWorkflow {
         if ( !$config instanceof stdClass || strlen( $json ) > 16384
             || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache', 'services' ] )
             || ( property_exists( $config, 'services' ) && ( !is_array( $config->services ) || count( $config->services ) > 16 ) ) ) {
-            throw new RuntimeException( 'Netinkamas agent-workflows.json. Galimi tik build, migrations, cache ir services.' );
+            throw new RuntimeException( 'Invalid agent-workflows.json. Only build, migrations, cache and services are supported.' );
         }
         $steps = [ 'checkout' ];
         foreach ( [ 'composer' => [ 'composer.json', 'composer.lock' ], 'npm' => [ 'package.json', 'package-lock.json' ] ] as $step => [ $manifest, $lock ] ) {
             if ( in_array( $manifest, $files, true ) || in_array( $lock, $files, true ) ) {
                 if ( array_diff( [ $manifest, $lock ], $files ) ) {
-                    throw new RuntimeException( "Reikia abiejų failų: $manifest ir $lock." );
+                    throw new RuntimeException( "Both $manifest and $lock are required." );
                 }
                 $steps[] = $step;
             }
@@ -122,14 +122,14 @@ final class SiteWorkflow {
         if ( in_array( 'npm', $steps, true ) ) {
             $manifest = json_decode( $package ?? '' );
             if ( !$manifest instanceof stdClass ) {
-                throw new RuntimeException( 'Netinkamas package.json.' );
+                throw new RuntimeException( 'Invalid package.json.' );
             }
             $script = $manifest->scripts->build ?? null;
             $hasBuild = is_string( $script ) && trim( $script ) !== '';
             if ( !property_exists( $config, 'build' ) ) {
                 $config->build = $hasBuild;
             } elseif ( $config->build !== false && !$hasBuild ) {
-                throw new RuntimeException( 'Įjungtas build, bet package.json nėra scripts.build.' );
+                throw new RuntimeException( 'Build enabled but package.json lacks scripts.build.' );
             }
         }
         if ( !property_exists( $config, 'migrations' ) ) {
@@ -151,7 +151,7 @@ final class SiteWorkflow {
             if ( !is_string( $name ) || !preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,118}\.service$/D', $name )
                 || isset( $rules["service:$name"] ) || ( array_key_exists( 'label', $rule )
                     && ( !is_string( $rule['label'] ) || strlen( $rule['label'] ) > 100 ) ) ) {
-                throw new RuntimeException( 'Netinkamas arba pasikartojantis serviso pavadinimas.' );
+                throw new RuntimeException( 'Invalid or duplicate service name.' );
             }
             $rules["service:$name"] = $rule;
         }
@@ -160,11 +160,11 @@ final class SiteWorkflow {
             $rules = array_intersect_key( $rules, array_flip( $steps ) );
         }
         if ( in_array( 'build', $steps, true ) && !in_array( 'npm', $steps, true ) ) {
-            throw new RuntimeException( 'Build reikia npm projekto.' );
+            throw new RuntimeException( 'Build requires an npm project.' );
         }
         $steps[] = 'report';
         if ( $blocked = array_diff( $steps, $allow ) ) {
-            throw new RuntimeException( 'Serveris neleidžia veiksmų: ' . implode( ', ', $blocked ) );
+            throw new RuntimeException( 'Server disallows these actions: ' . implode( ', ', $blocked ) );
         }
         return $steps;
     }
@@ -205,22 +205,22 @@ final class SiteWorkflow {
         $options = [];
         foreach ( $rules as $step => $rule ) {
             $enabled = $rule['auto'];
-            $reason = $enabled ? 'Kiekvieną kartą' : 'Tik rankiniu būdu';
+            $reason = $enabled ? 'Always' : 'Manual only';
             if ( $enabled && isset( $rule['onChange'] ) ) {
                 $enabled = false;
-                $reason = 'Susiję failai nepasikeitė';
+                $reason = 'No relevant files changed';
                 foreach ( $rule['onChange'] as $pattern ) {
                     foreach ( $changed as $path ) {
                         if ( self::matches( $pattern, (string) $path ) ) {
                             $enabled = true;
-                            $reason = 'Atitiko ' . $pattern;
+                            $reason = 'Matched ' . $pattern;
                             break 2;
                         }
                     }
                 }
             } elseif ( $enabled && isset( $rule['name'] ) ) {
                 $enabled = $changed || $installed;
-                $reason = $enabled ? 'Keičiasi kodas arba paketai' : 'Pakeitimų nėra';
+                $reason = $enabled ? 'Code or packages changed' : 'No changes';
             }
             $label = $rule['label'] ?? '';
             $options[$step] = compact( 'enabled', 'reason', 'label' );
@@ -232,7 +232,7 @@ final class SiteWorkflow {
 
         $socket = @stream_socket_client( 'unix:///run/project-dashboard-restart.sock', $errno, $error, 3 );
         if ( !$socket ) {
-            throw new RuntimeException( 'Neveikia project-dashboard-restart.socket. Įdiekite servisų perkrovimo įrankį.' );
+            throw new RuntimeException( 'project-dashboard-restart.socket is unavailable. Install the service restart helper.' );
         }
         stream_set_timeout( $socket, 135 );
         $project = $this->policy['project'] ?? 0;
@@ -241,10 +241,10 @@ final class SiteWorkflow {
         $result = fgets( $socket, 64 );
         fclose( $socket );
         if ( $result !== "ok\n" ) {
-            throw new RuntimeException( "Servisas $name. " . match ( trim( (string) $result ) ) {
-                'policy' => 'Patikrinkite WorkingDirectory, User ir systemd failo teises.',
-                'approval' => 'Nepavyko patvirtinti užduoties suvestinėje.',
-                default => 'Nepavyko patikrinti arba perkrauti serviso.',
+            throw new RuntimeException( "Service $name. " . match ( trim( (string) $result ) ) {
+                'policy' => 'Check WorkingDirectory, User and systemd file permissions.',
+                'approval' => 'Could not confirm the job with the dashboard.',
+                default => 'Could not check or restart the service.',
             } );
         }
     }
@@ -253,7 +253,7 @@ final class SiteWorkflow {
 
         $ref = 'refs/heads/' . $this->policy['branch'];
         if ( $this->git( 'rev-parse', '--show-toplevel' ) !== getcwd() || $this->git( 'symbolic-ref', 'HEAD' ) !== $ref ) {
-            throw new RuntimeException( 'Netinkama serverio Git šaka arba katalogas.' );
+            throw new RuntimeException( 'Invalid Git branch or directory on the server.' );
         }
         $from = $this->git( 'rev-parse', 'HEAD' );
         $source = $this->policy['source'] ?? $this->policy['repo'];
@@ -261,7 +261,7 @@ final class SiteWorkflow {
             // The same worker just fetched this commit. Check the remote ref without downloading it again.
             $head = $this->git( 'ls-remote', '--exit-code', '--refs', '--', $source, $ref );
             if ( $head !== $task['revision'] . "\t" . $ref ) {
-                throw new RuntimeException( 'Pasikeitė šakos revizija. Paruoškite planą iš naujo.' );
+                throw new RuntimeException( 'Branch revision changed. Prepare a new plan.' );
             }
         } else {
             $this->git( 'fetch', '--no-tags', '--no-recurse-submodules', '--', $source, $ref );
@@ -273,7 +273,7 @@ final class SiteWorkflow {
         $rev = $task['revision'];
         $base = $task['base'];
         if ( $fetched !== $rev ) {
-            throw new RuntimeException( 'Pasikeitė šakos revizija. Paruoškite planą iš naujo.' );
+            throw new RuntimeException( 'Branch revision changed. Prepare a new plan.' );
         }
         try {
             $this->git( 'merge-base', '--is-ancestor', $from, $rev );
@@ -283,18 +283,18 @@ final class SiteWorkflow {
             }
             $pair = substr( $from, 0, 8 ) . ' → ' . substr( $rev, 0, 8 );
             if ( $this->git( 'rev-parse', '--is-shallow-repository' ) === 'true' ) {
-                throw new RuntimeException( "Git ($pair): nepakanka istorijos patvirtinti fast-forward. Patikrinkite seklią serverio kopiją." );
+                throw new RuntimeException( "Git ($pair): insufficient history to verify a fast-forward. Check for a shallow clone on the server." );
             }
             $counts = $this->git( 'rev-list', '--left-right', '--count', "$from...$rev" );
             [ $local, $remote ] = preg_split( '/\s+/', $counts );
-            $reason = $remote === '0' ? 'Serverio šaka priekyje' : 'Šakų istorija išsiskyrė';
-            throw new RuntimeException( "$reason ($pair). Tik serveryje: $local, tik saugykloje: $remote. Fast-forward negalimas. Išsaugokite vietinius pakeitimus ir suderinkite istoriją." );
+            $reason = $remote === '0' ? 'Server branch is ahead' : 'Branches have diverged';
+            throw new RuntimeException( "$reason ($pair). Server only: $local, repository only: $remote. Cannot fast-forward. Save local changes and reconcile the histories." );
         }
         if ( $rev !== $base ) {
             $paths = explode( "\n", $this->git( 'diff', '--name-only', '--no-renames', $base, $rev, '--' ) );
             if ( $this->git( 'rev-list', '--parents', '-1', $rev ) !== "$rev $base"
                 || array_diff( $paths, $task['locks'] ) || array_diff( $task['locks'], $paths ) ) {
-                throw new RuntimeException( 'Commit neatitinka patvirtintų lock failų.' );
+                throw new RuntimeException( 'Commit does not match approved lockfiles.' );
             }
         }
         $files = explode( "\n", $this->git( 'ls-tree', '--name-only', $rev, '--',
@@ -377,7 +377,7 @@ final class SiteWorkflow {
             }
         }
         if ( $blocked ) {
-            $message = 'Diegimas sustabdytas. Trukdo vietiniai pakeitimai: ';
+            $message = 'Deployment blocked by local changes: ';
             $names = implode( ', ', array_keys( $blocked ) );
             $names = preg_replace( '/[\p{C}\p{Zl}\p{Zp}]/u', '?', $names ) ?? preg_replace( '/[^ -~]/', '?', $names );
             if ( strlen( $message . $names ) > 240 ) {
@@ -396,7 +396,7 @@ final class SiteWorkflow {
 
         $home = realpath( getenv( 'HOME' ) ?: '.' );
         $root = getcwd();
-        $error = 'Nepavyko paruošti diegimo būsenos. Patikrinkite vykdytojo namų katalogą.';
+        $error = 'Could not initialize deployment state. Check the worker home directory.';
         if ( !$home || !$root || str_starts_with( $home . '/', $root . '/' ) ) {
             throw new RuntimeException( $error );
         }
@@ -418,7 +418,7 @@ final class SiteWorkflow {
     private function restoreLocks( array $restore, string $from ): void {
 
         $dir = $this->deploymentDirectory( true );
-        $error = 'Nepavyko saugiai išsaugoti lock failų kopijų.';
+        $error = 'Could not safely back up lockfiles.';
         $stamp = ( new DateTimeImmutable( 'now', new DateTimeZone( 'UTC' ) ) )->format( 'Ymd-His-u' );
         foreach ( $restore as $file => $hash ) {
             $backup = "$dir/$stamp-$from-$file";
@@ -447,7 +447,7 @@ final class SiteWorkflow {
         foreach ( $restore as $file => $hash ) {
             if ( is_link( $file ) || !is_file( $file ) || hash_file( 'sha256', $file ) !== $hash
                 || $this->git( 'status', '--porcelain=v1', '--', $file ) !== " M $file" ) {
-                throw new RuntimeException( 'Kuriant kopijas pasikeitė lock failai. Paruoškite planą iš naujo.' );
+                throw new RuntimeException( 'Lockfiles changed during backup. Prepare a new plan.' );
             }
         }
         $this->git( 'restore', '--source=' . $from, '--worktree', '--', ...array_keys( $restore ) );
@@ -468,28 +468,28 @@ final class SiteWorkflow {
 
         $repo = $this->policy['repo'];
         if ( $this->svn( 'info', '--show-item', 'url' ) !== $repo || $this->svn( 'status', '--quiet', '--ignore-externals' ) !== '' ) {
-            throw new RuntimeException( 'SVN katalogas neatitinka projekto arba turi vietinių pakeitimų.' );
+            throw new RuntimeException( 'SVN directory does not match the project or has local changes.' );
         }
-        $from = $this->run( [ 'svnversion', '.' ], 'Nepavyko nustatyti SVN revizijos.' );
+        $from = $this->run( [ 'svnversion', '.' ], 'Could not determine SVN revision.' );
         $head = $this->svn( 'info', '--show-item', 'revision', '-r', 'HEAD', $repo );
         if ( !empty( $task['direct'] ) && preg_match( '/^[1-9][0-9]{0,15}$/D', $head ) ) {
             $task['base'] = $task['revision'] = $head;
         }
         $rev = $task['revision'];
         if ( !ctype_digit( $from ) || (int) $from > (int) $rev || $head !== $rev ) {
-            throw new RuntimeException( 'SVN revizija pasikeitė arba darbinė kopija mišri.' );
+            throw new RuntimeException( 'SVN revision changed or the working copy has mixed revisions.' );
         }
         if ( $rev !== $task['base'] ) {
             $diff = $this->svn( 'diff', '--summarize', '-r', $task['base'] . ':' . $rev, $repo );
             $expected = array_map( static fn( $name ) => "$repo/$name", $task['locks'] );
             $changed = array_map( static fn( $line ) => preg_replace( '/^M +/', '', $line ), explode( "\n", $diff ) );
             if ( array_diff( $changed, $expected ) || array_diff( $expected, $changed ) ) {
-                throw new RuntimeException( 'SVN pakeitimai neatitinka plano.' );
+                throw new RuntimeException( 'SVN changes differ from the plan.' );
             }
         }
         $listing = $this->svn( 'list', '-r', $rev, $repo );
         if ( strlen( $listing ) > 65000 ) {
-            throw new RuntimeException( 'Per didelis SVN failų sąrašas.' );
+            throw new RuntimeException( 'SVN file list too large.' );
         }
         $files = explode( "\n", $listing );
         $json = in_array( 'agent-workflows.json', $files, true ) ? $this->svn( 'cat', '-r', $rev, "$repo/agent-workflows.json" ) : null;
@@ -502,7 +502,7 @@ final class SiteWorkflow {
         $args = $task['vcs'] === 'git'
             ? [ 'git', 'show', "$rev:$file" ]
             : [ 'svn', '--non-interactive', '--no-auth-cache', 'cat', '-r', $rev, $this->policy['repo'] . '/' . $file ];
-        return $this->run( $args, "Nepavyko perskaityti $file.", 90, $limit );
+        return $this->run( $args, "Could not read $file.", 90, $limit );
     }
 
     private function svnChanges( string $from, string $revision ): array {
@@ -549,14 +549,14 @@ final class SiteWorkflow {
 
         $lock = json_decode( $this->revisionFile( $task, 'composer.lock', 16777216 ), true );
         if ( !is_array( $lock['packages'] ?? null ) || !is_array( $lock['packages-dev'] ?? [] ) ) {
-            throw new RuntimeException( 'Netinkamas arba per didelis composer.lock.' );
+            throw new RuntimeException( 'Invalid or oversized composer.lock.' );
         }
         $installed = [];
         if ( is_file( 'vendor/composer/installed.json' ) ) {
             $data = json_decode( file_get_contents( 'vendor/composer/installed.json' ), true );
             $installed = $data['packages'] ?? $data;
             if ( !is_array( $installed ) || !array_is_list( $installed ) ) {
-                throw new RuntimeException( 'Nepavyko perskaityti vendor/composer/installed.json.' );
+                throw new RuntimeException( 'Could not read vendor/composer/installed.json.' );
             }
         }
         $target = array_column( array_merge( $lock['packages'], $lock['packages-dev'] ?? [] ), null, 'name' );
@@ -569,13 +569,13 @@ final class SiteWorkflow {
                 continue;
             }
             if ( !preg_match( '~^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$~iD', $name ) || strlen( $name ) > 140 ) {
-                throw new RuntimeException( 'Netinkamas Composer paketo pavadinimas.' );
+                throw new RuntimeException( 'Invalid Composer package name.' );
             }
             if ( ( $package['type'] ?? null ) === 'metapackage' && !isset( $current[$name] ) ) {
                 continue;
             }
             $path = "vendor/$name";
-            $error = "Composer negali keisti $path. Patikrinkite katalogų rašymo teises.";
+            $error = "Composer cannot modify $path. Check directory write permissions.";
             $parent = dirname( $path );
             while ( $parent !== '.' && !is_dir( $parent ) ) {
                 $parent = dirname( $parent );
@@ -607,27 +607,27 @@ final class SiteWorkflow {
 
         foreach ( [ 'repo', 'branch', 'vcs' ] as $key ) {
             if ( $this->policy[$key] !== $task[$key] ) {
-                throw new RuntimeException( 'Serverio repozitorija arba šaka nesutampa su dashboard.' );
+                throw new RuntimeException( 'Server repository or branch differs from dashboard settings.' );
             }
         }
         $git = $task['vcs'] === 'git';
         $direct = !empty( $task['direct'] );
         if ( $direct && ( $task['stage'] !== 'inspecting' || $task['workflow'] !== 'deploy' || $task['locks'] !== []
             || isset( $task['base'] ) || isset( $task['revision'] ) ) ) {
-            throw new RuntimeException( 'Netinkama tiesioginio diegimo užduotis.' );
+            throw new RuntimeException( 'Invalid direct deployment job.' );
         }
         foreach ( $direct ? [] : [ $task['base'], $task['revision'] ] as $revision ) {
             if ( !preg_match( $git ? '/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/D' : '/^[1-9][0-9]{0,15}$/D', $revision ) ) {
-                throw new RuntimeException( 'Netinkama revizija.' );
+                throw new RuntimeException( 'Invalid revision.' );
             }
         }
         if ( !in_array( $task['workflow'], $this->policy['workflows'], true )
             || array_diff( $task['locks'], [ 'composer.lock', 'package-lock.json' ] ) ) {
-            throw new RuntimeException( 'Serveris neleidžia scenarijaus.' );
+            throw new RuntimeException( 'Server policy disallows this workflow.' );
         }
         [ $from, $files, $json ] = $git ? $this->inspectGit( $task, $continuation ) : $this->inspectSvn( $task );
         if ( $task['workflow'] === 'update' && $from !== $task['base'] ) {
-            throw new RuntimeException( 'Serverio revizija skiriasi. Rinkitės „Diegti su atnaujinimu“.' );
+            throw new RuntimeException( 'Server revision differs. Choose “Update and deploy”.' );
         }
         $package = in_array( 'package.json', $files, true ) ? $this->revisionFile( $task, 'package.json', 4194304 ) : null;
         $rules = [];
@@ -648,22 +648,22 @@ final class SiteWorkflow {
             if ( $rule['auto'] && ( isset( $rule['onChange'] ) || isset( $rule['name'] ) )
                 && is_dir( $this->deploymentDirectory( false ) . '/pending-' . $key ) ) {
                 $options[$key]['enabled'] = true;
-                $options[$key]['reason'] = 'Ankstesnis diegimas nebaigtas';
+                $options[$key]['reason'] = 'Previous deployment incomplete';
             }
         }
-        // Account caches are shared. Never enable cleanup through repository defaults or automatic selection.
+        // Caches are shared by all projects for this user. Never enable cleanup through repository defaults or automatic selection.
         if ( ( $task['package_cache'] ?? false ) === true ) {
             if ( array_diff( [ 'npm', 'composer' ], $this->policy['allow'] ) ) {
-                throw new RuntimeException( 'Talpykloms valyti reikia npm ir Composer leidimų.' );
+                throw new RuntimeException( 'Clearing caches requires npm and Composer permissions.' );
             }
-            $options['packageCache'] = [ 'enabled' => false, 'label' => '', 'reason' => 'Pasirinkta rankiniu būdu' ];
+            $options['packageCache'] = [ 'enabled' => false, 'label' => '', 'reason' => 'Selected manually' ];
         }
         $options['report'] = [ 'enabled' => in_array( 'report', $steps, true ), 'label' => '',
-            'reason' => $installed ? 'Diegiami paketai' : 'Paketai nediegiami' ];
+            'reason' => $installed ? 'Installing packages' : 'Skipping package installation' ];
         $selected = $task['selection'] ?? array_keys( array_filter( $options, static fn( $option ) => $option['enabled'] ) );
         if ( !is_array( $selected ) || !array_is_list( $selected ) || count( $selected ) !== count( array_filter( $selected, 'is_string' ) )
             || array_diff( $selected, array_keys( $options ) ) ) {
-            throw new RuntimeException( 'Pasirinktas neleistinas veiksmas.' );
+            throw new RuntimeException( 'Selected action is not allowed.' );
         }
         $steps = array_merge( array_values( array_intersect( $steps, [ 'checkout', 'composer', 'npm' ] ) ),
             array_values( array_intersect( array_keys( $options ), $selected ) ) );
@@ -671,7 +671,7 @@ final class SiteWorkflow {
             $this->checkComposer( $task );
         }
         if ( $git && ( $restore || $from !== $task['revision'] ) && !is_file( __DIR__ . '/permissions.py' ) ) {
-            throw new RuntimeException( 'Diegimo teisės (ACL). Kartu su SiteWorkflow.php įdiekite permissions.py.' );
+            throw new RuntimeException( 'Deployment permissions (ACL). Install permissions.py alongside SiteWorkflow.php.' );
         }
         $checks = array_intersect( $steps, [ 'composer', 'build' ] );
         if ( $task['stage'] === 'inspecting' && $inspectBuild !== null && isset( $rules['build'] ) ) {
@@ -682,16 +682,16 @@ final class SiteWorkflow {
         }
         if ( $checks && is_file( __DIR__ . '/permissions.py' ) ) {
             $problem = $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--preflight', ...$checks ],
-                'Nepavyko patikrinti diegimo teisių (ACL).' );
+                'Could not verify deployment permissions (ACL).' );
             if ( $problem !== '' ) {
                 [ $reason, $path ] = explode( ' ', $problem, 2 ) + [ 1 => '' ];
                 $message = match ( $reason ) {
-                    'directory' => "Trūksta vietinio katalogo $path arba naudojama nuoroda.",
-                    'read' => "Projekto grupė negali skaityti katalogo $path arba į jį įeiti.",
-                    'inherit' => "Kataloge $path nauji failai gali nepaveldėti grupės skaitymo teisių.",
-                    default => 'Nepavyko patikrinti katalogų.',
+                    'directory' => "Local directory $path is missing or is a symlink.",
+                    'read' => "Project group cannot read or enter $path.",
+                    'inherit' => "New files in $path may not inherit group read permissions.",
+                    default => 'Could not check directories.',
                 };
-                throw new RuntimeException( "Diegimo teisės (ACL). $message" );
+                throw new RuntimeException( "Deployment permissions (ACL). $message" );
             }
         }
         if ( $task['stage'] === 'inspecting' ) {
@@ -699,7 +699,7 @@ final class SiteWorkflow {
         }
         if ( $task['stage'] !== 'deploying' || $steps !== $task['steps'] || $from !== $task['from']
             || $restore !== ( $task['restore'] ?? [] ) ) {
-            throw new RuntimeException( 'Nuo patvirtinimo pasikeitė serveris arba veiksmai.' );
+            throw new RuntimeException( 'Server or actions changed after approval.' );
         }
         $rev = $task['revision'];
         foreach ( $steps as $step ) {
@@ -722,29 +722,29 @@ final class SiteWorkflow {
                     }
                     $path = $this->deploymentDirectory( true ) . '/pending-' . $action;
                     if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
-                        throw new RuntimeException( 'Nepavyko pažymėti nebaigto veiksmo.' );
+                        throw new RuntimeException( 'Could not mark the operation as incomplete.' );
                     }
                     $pending[$action] = $path;
                 }
                 if ( $git ) {
                     if ( $restore ) {
                         if ( $this->git( 'rev-parse', 'HEAD' ) !== $from ) {
-                            throw new RuntimeException( 'Pasikeitė serverio revizija.' );
+                            throw new RuntimeException( 'Server revision changed.' );
                         }
                         $this->restoreLocks( $restore, $from );
                         $progress( 'checkout', true );
                     }
                     $this->git( 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', $rev );
                     if ( $this->git( 'rev-parse', 'HEAD' ) !== $rev ) {
-                        throw new RuntimeException( 'Nepavyko patvirtinti Git revizijos.' );
+                        throw new RuntimeException( 'Could not verify Git revision.' );
                     }
                     if ( $from !== $rev ) {
                         $this->gitAccess( $from, $rev );
                     }
                 } else {
                     $this->svn( 'update', '--ignore-externals', '--accept', 'postpone', '-r', $rev );
-                    if ( $this->run( [ 'svnversion', '.' ], 'SVN patikra nepavyko.' ) !== $rev ) {
-                        throw new RuntimeException( 'SVN konfliktas arba netiksli revizija.' );
+                    if ( $this->run( [ 'svnversion', '.' ], 'SVN check failed.' ) !== $rev ) {
+                        throw new RuntimeException( 'SVN conflict or revision mismatch.' );
                     }
                 }
                 continue;
@@ -757,7 +757,7 @@ final class SiteWorkflow {
                 $this->executeCommand( $step );
             }
             if ( isset( $pending[$step] ) && !@rmdir( $pending[$step] ) ) {
-                throw new RuntimeException( 'Nepavyko patvirtinti veiksmo pabaigos.' );
+                throw new RuntimeException( 'Could not confirm completion.' );
             }
         }
         return [ 'installed' => $rev ];
@@ -767,23 +767,23 @@ final class SiteWorkflow {
 
         $home = getenv( 'HOME' );
         if ( !$home || $home === '/' || realpath( $home ) !== $home ) {
-            throw new RuntimeException( 'Nepavyko nustatyti paskyros namų katalogo.' );
+            throw new RuntimeException( 'Could not locate the home directory for this user.' );
         }
         $npm = "$home/.npm";
         $composer = "$home/.cache/composer";
         foreach ( [ $npm, "$npm/_cacache", "$home/.cache", $composer ] as $path ) {
             if ( is_link( $path ) || ( file_exists( $path ) && realpath( $path ) !== $path ) ) {
-                throw new RuntimeException( 'Talpyklos kelias negali būti simbolinė nuoroda.' );
+                throw new RuntimeException( 'Cache path cannot be a symlink.' );
             }
         }
         // Keep project .npmrc and composer.json out of cache path resolution.
         if ( is_dir( "$npm/_cacache" ) ) {
             $this->run( [ 'npm', 'cache', 'clean', '--force', "--cache=$npm" ],
-                'Nepavyko išvalyti npm talpyklos.', 300, cwd: '/' );
+                'Could not clear the npm cache.', 300, cwd: '/' );
         }
         if ( is_dir( $composer ) ) {
             $this->run( [ 'env', "COMPOSER_CACHE_DIR=$composer", 'composer', 'clear-cache', '--no-plugins', '--no-scripts', '--no-interaction' ],
-                'Nepavyko išvalyti Composer talpyklos.', 300, cwd: '/' );
+                'Could not clear the Composer cache.', 300, cwd: '/' );
         }
     }
 
@@ -807,7 +807,7 @@ final class SiteWorkflow {
     private function gitAccess( string $from, string $rev, array $locks = [] ): void {
 
         $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--git', $from, $rev, ...$locks ],
-            'Diegimo teisės (ACL). Po Git nepavyko užtikrinti projekto grupės skaitymo prieigos.' );
+            'Deployment permissions (ACL). Could not ensure project group read access after Git.' );
     }
 
     private function runStep( string $step, array $args, array $outputs ): void {
@@ -824,7 +824,7 @@ final class SiteWorkflow {
             }
         }
         try {
-            $this->run( $args, "Nepavyko: $step. Patikrinkite svetainę ir serverio žurnalą.", 600 );
+            $this->run( $args, "Step failed: $step. Check the website and server log.", 600 );
         } finally {
             if ( $previous !== null ) {
                 umask( $previous );
@@ -833,7 +833,7 @@ final class SiteWorkflow {
         if ( $outputs && is_file( __DIR__ . '/permissions.py' ) ) {
             $paths = implode( ', ', $outputs );
             $this->run( [ '/usr/bin/python3', '-I', __DIR__ . '/permissions.py', '--check', $step ],
-                "Po $step nepavyko patvirtinti projekto grupės skaitymo teisių ($paths). Patikrinkite „Diegimo teisės (ACL)“." );
+                "Could not verify project group read access after $step ($paths). Check “Deployment permissions (ACL)”." );
         }
     }
 }

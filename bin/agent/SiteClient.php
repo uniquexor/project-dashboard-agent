@@ -21,14 +21,14 @@ function sendSite( array $policy, array $data ): array {
     $response = curl_exec( $curl );
     $code = curl_getinfo( $curl, CURLINFO_RESPONSE_CODE );
     if ( $code >= 500 || in_array( $code, [ 0, 408, 429 ], true ) || ( $code === 200 && $response === false ) ) {
-        throw new SiteUnavailable( 'Ryšio su dashboard klaida.' );
+        throw new SiteUnavailable( 'Dashboard connection failed.' );
     }
     if ( $code !== 200 ) {
-        throw new SiteRejected( "Suvestinė atmetė užklausą (HTTP $code)." );
+        throw new SiteRejected( "Dashboard rejected the request (HTTP $code)." );
     }
     $reply = json_decode( $response, true, 12 );
     if ( !is_array( $reply ) ) {
-        throw new SiteUnavailable( 'Nepavyko perskaityti suvestinės atsakymo.' );
+        throw new SiteUnavailable( 'Could not read the dashboard response.' );
     }
     return $reply;
 }
@@ -46,7 +46,7 @@ final class SiteProgress {
         $root = realpath( $policy['root'] );
         if ( !$home || !$root || str_starts_with( $dir . '/', $root . '/' ) || is_link( $dir )
             || ( !is_dir( $dir ) && !@mkdir( $dir, 0700 ) && !is_dir( $dir ) ) || ( fileperms( $dir ) & 0077 ) !== 0 ) {
-            throw new RuntimeException( 'Nepavyko paruošti privataus diegimo eigos katalogo.' );
+            throw new RuntimeException( 'Could not prepare a private deployment progress directory.' );
         }
         $this->file = self::path( $policy );
         if ( is_file( $this->file ) ) {
@@ -69,7 +69,7 @@ final class SiteProgress {
         $json = json_encode( $this->pending, JSON_THROW_ON_ERROR );
         $temp = $this->file . '.' . bin2hex( random_bytes( 8 ) );
         if ( file_put_contents( $temp, $json ) !== strlen( $json ) || !rename( $temp, $this->file ) ) {
-            throw new RuntimeException( 'Nepavyko išsaugoti diegimo eigos.' );
+            throw new RuntimeException( 'Could not save deployment progress.' );
         }
     }
 
@@ -85,12 +85,12 @@ final class SiteProgress {
         while ( $this->pending ) {
             $message = $this->pending[0];
             if ( !is_int( $message['job'] ?? null ) || ( $message['stage'] ?? null ) !== 'deploying' ) {
-                throw new RuntimeException( 'Netinkamas diegimo eigos įrašas.' );
+                throw new RuntimeException( 'Invalid deployment progress entry.' );
             }
             try {
                 $reply = ( $this->send )( $this->policy, $message );
                 if ( ( $reply['accepted'] ?? null ) !== true ) {
-                    throw new SiteRejected( 'Užduotis nebegalioja.' );
+                    throw new SiteRejected( 'Job expired.' );
                 }
             } catch ( SiteUnavailable ) {
                 return;
@@ -122,7 +122,7 @@ function runSite( array $policy, ?Closure $send = null, ?array $resume = null ):
     }
     if ( $resume && ( $task['stage'] !== 'deploying' || $task['job'] !== $resume['job']
         || $task['revision'] !== $resume['revision'] || $task['from'] !== $resume['from'] ) ) {
-        throw new SiteRejected( 'Pasikeitė patvirtintas diegimas.' );
+        throw new SiteRejected( 'Approved deployment changed.' );
     }
     $identity = [ 'job' => $task['job'], 'stage' => $task['stage'] ];
     $journal = null;
@@ -148,7 +148,7 @@ function runSite( array $policy, ?Closure $send = null, ?array $resume = null ):
             if ( $journal ) {
                 $journal->record( $message );
             } elseif ( empty( $send( $policy, $message )['accepted'] ) ) {
-                throw new SiteRejected( 'Užduotis nebegalioja.' );
+                throw new SiteRejected( 'Job expired.' );
             }
             echo $step, PHP_EOL;
         }, $resume !== null );
@@ -156,7 +156,7 @@ function runSite( array $policy, ?Closure $send = null, ?array $resume = null ):
         throw $error;
     } catch ( Throwable $error ) {
         $result = [ 'error' => $error instanceof RuntimeException && strlen( $error->getMessage() ) <= 240
-            ? $error->getMessage() : 'Patikrinkite serverio vykdytojo konfigūraciją.' ];
+            ? $error->getMessage() : 'Check the server worker configuration.' ];
     }
     $result += $elapsed();
     if ( $journal ) {

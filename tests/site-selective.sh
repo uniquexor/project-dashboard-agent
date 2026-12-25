@@ -86,7 +86,7 @@ try {
     $site->execute( [ 'selection' => [ 'service:unknown.service' ] ] + $manual + $task + $plan, static function () {} );
     throw new Exception( 'Unexpected service accepted' );
 } catch ( RuntimeException $error ) {
-    if ( !str_contains( $error->getMessage(), 'neleistinas' ) ) throw $error;
+    if ( !str_contains( $error->getMessage(), 'not allowed' ) ) throw $error;
 }
 shell_exec( 'cd ../source && echo changed-again > index.vue && git commit -qam vue' );
 $task['base'] = $task['revision'] = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );

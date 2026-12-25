@@ -13,8 +13,8 @@ git config user.name test
 for f in composer.json package.json package-lock.json agent-workflows.json; do echo '{}' >"$f"; done
 echo '{"packages":[]}' >composer.lock
 echo base >local.php
-echo base >'kitas failas.php'
-echo base >'keičiamas failas.php'
+echo base >'another file.php'
+echo base >'café menu.php'
 git add .
 git commit -qm base
 cd ..
@@ -33,7 +33,7 @@ export PATH="$PWD/../tools:$PATH"
 echo staged >local.php
 git add local.php
 echo unstaged >>local.php
-echo local >'kitas failas.php'
+echo local >'another file.php'
 echo local >untracked
 git config merge.autoStash true
 php <<'PHP'
@@ -142,14 +142,14 @@ $checkPlan = static function ( array $task, array $steps ) use ( $site, $stop ) 
 $checkPlan( $same, [ 'checkout' ] );
 $checkPlan( [ 'workflow' => 'combined', 'locks' => [ 'package-lock.json' ] ] + $same, [ 'checkout', 'npm', 'report' ] );
 $checkPlan( [ 'workflow' => 'update', 'locks' => [ 'composer.lock' ] ] + $same, [ 'checkout', 'composer', 'report' ] );
-shell_exec( "cd ../source && echo incoming >'keičiamas failas.php' && echo incoming >untracked && git add . && git commit -qm deploy" );
+shell_exec( "cd ../source && echo incoming >'café menu.php' && echo incoming >untracked && git add . && git commit -qm deploy" );
 $task['base'] = $task['revision'] = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );
 $task['workflow'] = 'deploy';
 $task['locks'] = [];
 $blocked( $task, 'untracked' );
 unlink( 'untracked' );
-file_put_contents( 'keičiamas failas.php', 'local' );
-shell_exec( "git add 'keičiamas failas.php'" );
-$blocked( $task, 'keičiamas failas.php' );
+file_put_contents( 'café menu.php', 'local' );
+shell_exec( "git add 'café menu.php'" );
+$blocked( $task, 'café menu.php' );
 echo "Local change checks OK\n";
 PHP

@@ -188,7 +188,7 @@ do {
         }
     } catch ( Throwable ) {
         $delay = min( 30, max( 4, $delay * 2 ) );
-        fwrite( STDERR, "Account worker request failed.\n" );
+        fwrite( STDERR, "Worker request failed for this user.\n" );
         if ( !$daemon ) {
             exit( 1 );
         }

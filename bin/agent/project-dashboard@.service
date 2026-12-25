@@ -1,5 +1,5 @@
 [Unit]
-Description=Project Dashboard account %i
+Description=Project Dashboard worker for user %i
 After=network-online.target
 
 [Service]
