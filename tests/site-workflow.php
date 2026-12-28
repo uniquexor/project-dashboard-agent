@@ -92,4 +92,33 @@
         } catch ( RuntimeException ) {
         }
     }
+    $action = [ 'id' => 'upload', 'command' => [ '/bin/sh', 'publish.sh' ], 'watch' => [ 'publish.sh' ],
+        'onChange' => [ 'worker.py' ] ];
+    $json = json_encode( [ 'actions' => [ $action ] ] );
+    SiteWorkflow::steps( $json, [], $all, 'deploy', null, $rules );
+    $key = 'action:upload';
+    if ( SiteWorkflow::options( $rules, [ 'other' ], true )[$key]['enabled']
+        || !SiteWorkflow::options( $rules, [ 'worker.py' ], false )[$key]['enabled'] ) {
+        throw new Exception( 'Command condition ignored' );
+    }
+    $bundle = $rules[$key]['definition'] + [ 'files' => [ 'publish.sh' => "exit 0\n" ] ];
+    $digest = ActionBundle::digest( $bundle );
+    if ( PHP_OS_FAMILY === 'Linux' ) {
+        ActionBundle::run( $bundle, $digest );
+    }
+    $bundle['files']['publish.sh'] .= "\n";
+    try {
+        ActionBundle::run( $bundle, $digest );
+        throw new Exception( 'Modified command ran' );
+    } catch ( RuntimeException ) {}
+    SiteWorkflow::steps( $json, [], $all, 'update', null, $rules );
+    if ( isset( $rules[$key] ) ) {
+        throw new Exception( 'Command enabled on dependency update' );
+    }
+    foreach ( [ [ 'watch' => [ '../out' ] ], [ 'timeout' => 0 ], [ 'command' => 'shell string' ] ] as $invalid ) {
+        try {
+            ActionBundle::definition( $invalid + $action );
+            throw new Exception( 'Invalid command accepted' );
+        } catch ( RuntimeException ) {}
+    }
     echo "Workflow policy OK\n";

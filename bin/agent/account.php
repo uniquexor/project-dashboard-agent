@@ -126,7 +126,7 @@ do {
             }
         }
         $reply = sendSite( $client, [ 'status' => $status, 'component' => [
-            'version' => '1.1.1', 'protocol' => 2, 'capabilities' => [ 'deploy', 'deploy.direct', 'report', 'cache.clear' ],
+            'version' => '1.2.0', 'protocol' => 2, 'capabilities' => [ 'deploy', 'deploy.direct', 'report', 'cache.clear', 'actions.v1' ],
         ] ] );
         $projects = $reply['projects'];
         $active = !empty( $reply['active'] ) || $running;

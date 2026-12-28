@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/ActionBundle.php';
+
 final class SiteWorkflow {
 
     public function __construct( private array $policy ) {}
@@ -26,7 +28,7 @@ final class SiteWorkflow {
         if ( strlen( $output ) > $limit ) {
             throw new RuntimeException( $error . ' Output limit exceeded.' );
         }
-        return $git && in_array( '-z', $args, true ) ? $output : rtrim( $output );
+        return $git && ( in_array( '-z', $args, true ) || $args[1] === 'cat-file' ) ? $output : rtrim( $output );
     }
 
     public static function gitHint( string $stderr, int $code ): string {
@@ -106,9 +108,9 @@ final class SiteWorkflow {
 
         $config = json_decode( $json );
         if ( !$config instanceof stdClass || strlen( $json ) > 16384
-            || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache', 'services' ] )
+            || array_diff( array_keys( (array) $config ), [ 'build', 'migrations', 'cache', 'services', 'actions' ] )
             || ( property_exists( $config, 'services' ) && ( !is_array( $config->services ) || count( $config->services ) > 16 ) ) ) {
-            throw new RuntimeException( 'Invalid agent-workflows.json. Only build, migrations, cache and services are supported.' );
+            throw new RuntimeException( 'Invalid agent-workflows.json. Only build, migrations, cache, services and actions are supported.' );
         }
         $steps = [ 'checkout' ];
         foreach ( [ 'composer' => [ 'composer.json', 'composer.lock' ], 'npm' => [ 'package.json', 'package-lock.json' ] ] as $step => [ $manifest, $lock ] ) {
@@ -154,6 +156,24 @@ final class SiteWorkflow {
                 throw new RuntimeException( 'Invalid or duplicate service name.' );
             }
             $rules["service:$name"] = $rule;
+        }
+        if ( property_exists( $config, 'actions' ) && ( !is_array( $config->actions ) || count( $config->actions ) > 16 ) ) {
+            throw new RuntimeException( 'Invalid deployment actions.' );
+        }
+        foreach ( $config->actions ?? [] as $action ) {
+            if ( !$action instanceof stdClass || array_diff( array_keys( (array) $action ),
+                [ 'id', 'command', 'timeout', 'watch', 'onChange', 'auto', 'label' ] ) ) {
+                throw new RuntimeException( 'Invalid action fields.' );
+            }
+            $definition = ActionBundle::definition( (array) $action );
+            $key = 'action:' . $definition['id'];
+            $label = $action->label ?? '';
+            if ( isset( $rules[$key] ) || !is_string( $label ) || strlen( $label ) > 100 ) {
+                throw new RuntimeException( 'Duplicate action or invalid label.' );
+            }
+            $condition = array_intersect_key( (array) $action, [ 'auto' => true, 'onChange' => true ] );
+            $rules[$key] = self::rule( $condition ? (object) $condition : true, false )
+                + [ 'label' => $label, 'definition' => $definition ];
         }
         if ( $workflow === 'update' ) {
             // Dependency-only jobs never restart services or run migrations.
@@ -633,6 +653,25 @@ final class SiteWorkflow {
         $rules = [];
         $steps = self::steps( $json ?? json_encode( (object) ( $this->policy['defaults'] ?? [] ) ), $files,
             $this->policy['allow'], $task['workflow'], $package, $rules );
+        $bundles = [];
+        foreach ( $rules as $step => $rule ) {
+            if ( !isset( $rule['definition'] ) ) {
+                continue;
+            }
+            if ( !$git || empty( $this->policy['path'] ) || empty( $task['action_version'] ) ) {
+                throw new RuntimeException( 'Actions require Git, a managed account and an updated dashboard.' );
+            }
+            $bundle = $rule['definition'] + [ 'files' => [] ];
+            foreach ( $bundle['watch'] as $path ) {
+                $bundle['files'][$path] = $this->run( [ 'git', 'cat-file', 'blob', $task['revision'] . ':' . $path ],
+                    "Cannot read action file $path.", 30, 65536 );
+            }
+            ActionBundle::digest( $bundle );
+            $bundles[$step] = $bundle;
+            if ( strlen( json_encode( $bundles, JSON_THROW_ON_ERROR ) ) > 196608 ) {
+                throw new RuntimeException( 'Deployment actions exceed 192 KiB.' );
+            }
+        }
         // Keep the advertised options intact while checking only the build outputs we intend to modify.
         $inspectBuild = $task['stage'] === 'inspecting' ? ( $task['inspect_build'] ?? null )
             : ( isset( $task['selection'] ) && is_array( $task['selection'] ) ? in_array( 'build', $task['selection'], true ) : null );
@@ -695,15 +734,28 @@ final class SiteWorkflow {
             }
         }
         if ( $task['stage'] === 'inspecting' ) {
-            return ( $direct ? [ 'base' => $task['base'] ] : [] ) + compact( 'from', 'steps', 'restore' ) + ( !empty( $task['choices'] ) ? compact( 'options' ) : [] );
+            return ( !empty( $task['action_version'] ) && $task['workflow'] !== 'update' ? [ 'bundles' => $bundles ] : [] )
+                + ( $direct ? [ 'base' => $task['base'] ] : [] ) + compact( 'from', 'steps', 'restore' ) + ( !empty( $task['choices'] ) ? compact( 'options' ) : [] );
         }
         if ( $task['stage'] !== 'deploying' || $steps !== $task['steps'] || $from !== $task['from']
             || $restore !== ( $task['restore'] ?? [] ) ) {
             throw new RuntimeException( 'Server or actions changed after approval.' );
         }
+        $authorize = function ( string $step, bool $consume ) use ( $task, $bundles ): array {
+            $hash = ActionBundle::digest( $bundles[$step] );
+            $response = sendSite( $this->policy, [
+                'job' => $task['job'], 'verifyAction' => $step, 'hash' => $hash, 'consume' => $consume,
+            ] );
+            if ( ( $response['allowed'] ?? false ) !== true ) {
+                throw new RuntimeException( "Unapproved command $step. Review server commands and deploy again." );
+            }
+            return [ $hash, $response['receipt'] ?? [] ];
+        };
         $rev = $task['revision'];
         foreach ( $steps as $step ) {
-            if ( str_starts_with( $step, 'service:' ) ) {
+            if ( isset( $bundles[$step] ) ) {
+                $authorize( $step, false );
+            } elseif ( str_starts_with( $step, 'service:' ) ) {
                 $this->service( substr( $step, 8 ), $task['job'], false );
             }
         }
@@ -717,7 +769,7 @@ final class SiteWorkflow {
                 // HEAD can advance before conditional actions finish. Retry only unfinished actions.
                 foreach ( $steps as $action ) {
                     if ( !in_array( $action, [ 'composer', 'npm' ], true ) && !isset( $rules[$action]['onChange'] )
-                        && !isset( $rules[$action]['name'] ) ) {
+                        && !isset( $rules[$action]['definition'] ) && !isset( $rules[$action]['name'] ) ) {
                         continue;
                     }
                     $path = $this->deploymentDirectory( true ) . '/pending-' . $action;
@@ -749,7 +801,9 @@ final class SiteWorkflow {
                 }
                 continue;
             }
-            if ( str_starts_with( $step, 'service:' ) ) {
+            if ( isset( $bundles[$step] ) ) {
+                ActionBundle::run( $bundles[$step], ...$authorize( $step, true ) );
+            } elseif ( str_starts_with( $step, 'service:' ) ) {
                 $this->service( substr( $step, 8 ), $task['job'], true );
             } elseif ( $step === 'packageCache' ) {
                 $this->clearPackageCaches();

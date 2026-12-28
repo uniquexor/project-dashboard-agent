@@ -109,6 +109,45 @@ An optional `agent-workflows.json` in the target revision root fully replaces se
 
 List up to 16 explicit .service names. Without `onChange`, changes or package installation trigger restarts during deployment. Dependency-only updates skip restarts. Order is revision, required packages, build, migrations, Yii cache, services in declared order and version report after package installation. Per-user agents report installed revision actions with status. Individual and batch selections are saved at launch and applied to the target revision without further approval. A missing selected service stops the job before package commits. Unfinished conditional steps return in the next plan. Retry manually disabled automation yourself.
 
+#### Approved deployment commands
+
+Dashboard migration m261228_140000_deployment_actions and account agent 1.2.0 are required.
+Apply the migration, update the Dashboard UI and API, then update the account agent.
+Keep ActionBundle.php alongside SiteWorkflow.php. No builder change is required.
+
+A Git project with a managed account may add this field to its root agent-workflows.json.
+
+```json
+{
+    "actions": [{
+        "id": "publish",
+        "label": "Publish files",
+        "command": ["/bin/sh", "deploy/publish.sh"],
+        "timeout": 90,
+        "watch": ["deploy/publish.sh", "deploy/input.txt"],
+        "onChange": ["deploy/**"]
+    }]
+}
+```
+
+Deploy and combined jobs inspect up to 16 actions. Dependency-only updates skip them.
+The executable must be an absolute path in /bin or /usr/bin. Arguments are passed directly.
+The working directory and HOME are a temporary directory containing only the watched Git blobs.
+List all scripts and inputs explicitly. Use UTF-8 files of at most 64 KiB each, 32 paths per command
+and 192 KiB total encoded snapshots. Keep credentials outside Git. The project account runs
+approved commands with its ordinary OS privileges. This directory is not a sandbox.
+Review external programs, absolute paths and network dependencies separately.
+
+The server card shows pending approvals after inspection. Open Deployment commands to compare
+files and approve or revoke a command. An unapproved selected command fails the job before checkout.
+Run a new deployment after approval. Changes to argv, timeout, watched paths or contents, repository,
+branch or deployment identity require approval. Labels and triggers do not affect approval.
+Omitting onChange runs the command on every deployment. Use a timeout from 1 to 600 seconds.
+Selected commands require online verification before checkout and a single-use receipt before execution.
+DASHBOARD_RECEIPT contains a JSON message and detached Ed25519 signature valid for 120 seconds.
+A remote installer must pin the Dashboard public key, check purpose, target and file hashes,
+and reject repeated jobs. Approved commands run after services and before reporting.
+
 #### Enable service restarts once per server
 
 Update the dashboard and idle per-user agents via Git first. Root must own worker code, parent directories and systemd files with writes disabled for others. Use a separate `/opt/project-dashboard-agent` repository. Run as administrator after `git pull --ff-only`.
