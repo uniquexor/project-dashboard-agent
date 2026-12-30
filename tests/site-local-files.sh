@@ -139,6 +139,8 @@ $checkPlan = static function ( array $task, array $steps ) use ( $site, $stop ) 
     }
     return [ 'stage' => 'deploying' ] + $task + $prepared;
 };
+$checkPlan( $same, [ 'checkout', 'report' ] );
+$site->confirmReport();
 $checkPlan( $same, [ 'checkout' ] );
 $checkPlan( [ 'workflow' => 'combined', 'locks' => [ 'package-lock.json' ] ] + $same, [ 'checkout', 'npm', 'report' ] );
 $checkPlan( [ 'workflow' => 'update', 'locks' => [ 'composer.lock' ] ] + $same, [ 'checkout', 'composer', 'report' ] );

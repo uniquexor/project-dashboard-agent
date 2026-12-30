@@ -15,7 +15,7 @@ echo '{}' >composer.json
 echo '{"packages":[]}' >composer.lock
 echo '{"scripts":{"build":"test"}}' >package.json
 echo '{}' >package-lock.json
-echo '<?php file_put_contents("../calls", "migration\n", FILE_APPEND);' >yii
+echo '<?php file_put_contents("../calls", "migration\n", FILE_APPEND); exit((int)is_file("../fail-migration"));' >yii
 git add .
 git commit -qm base
 cd ..
@@ -34,11 +34,11 @@ $policy = [
     'workflows' => [ 'deploy' ], 'allow' => [ 'checkout', 'composer', 'npm', 'build', 'migrations', 'report' ],
 ];
 $site = new SiteWorkflow( $policy );
-$deploy = static function ( array $installs ) use ( $site, $policy ) {
+$deploy = static function ( array $installs, bool $retry = false ) use ( $site, $policy ) {
     $rev = trim( shell_exec( 'git -C ../source rev-parse HEAD' ) );
     $task = $policy + [ 'workflow' => 'deploy', 'locks' => [], 'base' => $rev, 'revision' => $rev, 'optional_report' => true ];
     $plan = $site->execute( $task + [ 'stage' => 'inspecting' ], static fn() => throw new Exception( 'Early checkout' ) );
-    $expected = array_merge( [ 'checkout' ], $installs, [ 'build', 'migrations' ], $installs ? [ 'report' ] : [] );
+    $expected = array_merge( [ 'checkout' ], $installs, [ 'build', 'migrations' ], ( $installs || $retry ) ? [ 'report' ] : [] );
     if ( $plan['steps'] !== $expected ) {
         throw new Exception( 'Unexpected plan: ' . implode( ',', $plan['steps'] ) );
     }
@@ -60,10 +60,28 @@ try {
 }
 unlink( '../fail' );
 $deploy( [ 'npm' ] );
+$site->confirmReport();
 $deploy( [] );
 file_put_contents( '../source/composer.json', '{"name":"test/example"}' );
 shell_exec( 'git -C ../source commit -qam composer' );
-$deploy( [ 'composer' ] );
+touch( '../fail-migration' );
+try {
+    $deploy( [ 'composer' ] );
+    throw new Exception( 'Expected failed migration' );
+} catch ( RuntimeException $error ) {
+    if ( !str_contains( $error->getMessage(), 'migrations' ) ) throw $error;
+}
+unlink( '../fail-migration' );
+$retryTask = $policy + [ 'workflow' => 'deploy', 'locks' => [], 'base' => $rev = trim( shell_exec( 'git rev-parse HEAD' ) ),
+    'revision' => $rev, 'optional_report' => true, 'choices' => true ];
+$retryPlan = ( new SiteWorkflow( $policy ) )->execute( $retryTask + [ 'stage' => 'inspecting' ], static fn() => throw new Exception() );
+if ( !$retryPlan['options']['report']['enabled'] ) throw new Exception( 'Report missing after restart' );
+$site->execute( [ 'stage' => 'deploying', 'selection' => [ 'migrations' ], 'steps' => [ 'checkout', 'migrations' ] ]
+    + $retryTask + $retryPlan, static function () {} );
+$deploy( [], true );
+// Finishing the deployment alone does not confirm delivery.
+$deploy( [], true );
+$site->confirmReport();
 $deploy( [] );
 file_put_contents( '../source/agent-workflows.json', '{"build":{"onChange":["**/*.vue"]},"services":[{"name":"queue.service"}]}' );
 shell_exec( 'cd ../source && git add . && git commit -qm rules' );

@@ -91,8 +91,15 @@ function accountTask( array $work, bool $deploy ): void {
     if ( $deploy ) {
         putenv( 'GIT_SSH_COMMAND=' . $work['ssh'] );
         runSite( $work );
-    } elseif ( accountCommand( $work['reporter'] ) === null ) {
+        return;
+    }
+    $result = accountCommand( $work['reporter'] );
+    if ( $result === null ) {
         throw new RuntimeException();
+    }
+    // A successful poll with no assigned task produces no output.
+    if ( $result === 'reporter/send finished.' ) {
+        ( new SiteWorkflow( $work ) )->confirmReport();
     }
 }
 
@@ -126,7 +133,7 @@ do {
             }
         }
         $reply = sendSite( $client, [ 'status' => $status, 'component' => [
-            'version' => '1.2.0', 'protocol' => 2, 'capabilities' => [ 'deploy', 'deploy.direct', 'report', 'cache.clear', 'actions.v1' ],
+            'version' => '1.2.1', 'protocol' => 2, 'capabilities' => [ 'deploy', 'deploy.direct', 'report', 'cache.clear', 'actions.v1' ],
         ] ] );
         $projects = $reply['projects'];
         $active = !empty( $reply['active'] ) || $running;

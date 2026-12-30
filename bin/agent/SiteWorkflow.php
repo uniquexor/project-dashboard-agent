@@ -435,6 +435,23 @@ final class SiteWorkflow {
         return $dir;
     }
 
+    private function markPending( string $action ): string {
+
+        $path = $this->deploymentDirectory( true ) . '/pending-' . $action;
+        if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
+            throw new RuntimeException( 'Could not mark the operation as incomplete.' );
+        }
+        return $path;
+    }
+
+    public function confirmReport(): void {
+
+        $path = $this->deploymentDirectory( false ) . '/pending-report';
+        if ( is_dir( $path ) && !@rmdir( $this->deploymentDirectory( true ) . '/pending-report' ) ) {
+            throw new RuntimeException( 'Could not confirm version report.' );
+        }
+    }
+
     private function restoreLocks( array $restore, string $from ): void {
 
         $dir = $this->deploymentDirectory( true );
@@ -558,10 +575,6 @@ final class SiteWorkflow {
             $skip[] = 'npm';
         }
         $steps = array_values( array_diff( $steps, $skip ) );
-        // Older dashboards require a trailing report in every plan.
-        if ( ( $task['optional_report'] ?? false ) === true && !array_intersect( $steps, [ 'composer', 'npm' ] ) ) {
-            array_pop( $steps );
-        }
         return $steps;
     }
 
@@ -697,8 +710,11 @@ final class SiteWorkflow {
             }
             $options['packageCache'] = [ 'enabled' => false, 'label' => '', 'reason' => 'Selected manually' ];
         }
-        $options['report'] = [ 'enabled' => in_array( 'report', $steps, true ), 'label' => '',
-            'reason' => $installed ? 'Installing packages' : 'Skipping package installation' ];
+        // Older dashboards require a trailing report in every plan.
+        $retryReport = !$installed && is_dir( $this->deploymentDirectory( false ) . '/pending-report' );
+        $options['report'] = [ 'enabled' => $installed || $retryReport || ( $task['optional_report'] ?? false ) !== true,
+            'label' => '', 'reason' => $installed ? 'Installing packages'
+                : ( $retryReport ? 'Previous version report incomplete' : 'Skipping package installation' ) ];
         $selected = $task['selection'] ?? array_keys( array_filter( $options, static fn( $option ) => $option['enabled'] ) );
         if ( !is_array( $selected ) || !array_is_list( $selected ) || count( $selected ) !== count( array_filter( $selected, 'is_string' ) )
             || array_diff( $selected, array_keys( $options ) ) ) {
@@ -772,11 +788,7 @@ final class SiteWorkflow {
                         && !isset( $rules[$action]['definition'] ) && !isset( $rules[$action]['name'] ) ) {
                         continue;
                     }
-                    $path = $this->deploymentDirectory( true ) . '/pending-' . $action;
-                    if ( is_link( $path ) || ( !is_dir( $path ) && !@mkdir( $path, 0700 ) ) ) {
-                        throw new RuntimeException( 'Could not mark the operation as incomplete.' );
-                    }
-                    $pending[$action] = $path;
+                    $pending[$action] = $this->markPending( $action );
                 }
                 if ( $git ) {
                     if ( $restore ) {
@@ -809,6 +821,10 @@ final class SiteWorkflow {
                 $this->clearPackageCaches();
             } else {
                 $this->executeCommand( $step );
+            }
+            // The account worker sends the report separately, after all deployment steps succeed.
+            if ( in_array( $step, [ 'composer', 'npm' ], true ) && in_array( 'report', $steps, true ) ) {
+                $this->markPending( 'report' );
             }
             if ( isset( $pending[$step] ) && !@rmdir( $pending[$step] ) ) {
                 throw new RuntimeException( 'Could not confirm completion.' );
